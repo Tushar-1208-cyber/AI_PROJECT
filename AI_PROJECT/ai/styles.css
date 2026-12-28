@@ -1454,6 +1454,17 @@ select:focus-visible {
     margin-bottom: 1.5rem;
 }
 
+.history-toolbar {
+    display: flex;
+    gap: 0.6rem;
+    flex-wrap: wrap;
+}
+
+.history-toolbar button {
+    padding: 0.55rem 1rem;
+    font-size: 0.88rem;
+}
+
 .history-empty {
     text-align: center;
     color: var(--text-grey);
