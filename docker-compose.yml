@@ -1,0 +1,29 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: AI_PROJECT/backend/Dockerfile
+    ports:
+      - "5000:5000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - FLASK_DEBUG=false
+      - MODEL_PATH=/app/best_efficientnetb0.h5
+      - CORS_ORIGINS=http://localhost:8000,http://127.0.0.1:8000
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+
+  frontend:
+    image: nginx:alpine
+    ports:
+      - "8000:80"
+    volumes:
+      - ./AI_PROJECT/ai:/usr/share/nginx/html:ro
+    depends_on:
+      - backend
+    restart: unless-stopped
