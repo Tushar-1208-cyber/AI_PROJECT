@@ -1,71 +1,74 @@
-# 🖼️ AI-Powered Image Classification System
+# AgriPest — AI-Powered Pest Detection for Farmers
 
-A web application that classifies uploaded images in real-time using a deep learning model, with a responsive frontend connected to a Python backend via REST APIs.
+AgriPest is a bilingual (English / Hindi) agricultural pest identification web application with a hardened Python/Flask backend, EfficientNetB0 inference pipeline, server-side Gemini Vision integration, structured insect metadata, confidence dashboard, Grad-CAM explainability, crop-aware guidance, and IndexedDB prediction history.
 
-## 🎯 Overview
+## Project Structure
 
-This project lets a user upload an image through a web interface and get an instant prediction of what the image contains. It combines a pretrained deep learning model (transfer learning) with a lightweight backend and a clean frontend, making it a complete end-to-end ML web application rather than just a notebook experiment.
+```
+AI_PROJECT-main/
+├── AI_PROJECT/
+│   ├── ai/                        # Frontend (HTML, CSS, JS, config, tests)
+│   ├── backend/                   # Flask API, ML pipeline, metadata, tests, Dockerfile
+│   │   ├── app.py                 # Hardened Flask app factory & endpoints
+│   │   ├── ml_pipeline.py         # Image validation, preprocessing, model inspection, Grad-CAM
+│   │   ├── gemini_service.py      # Server-side Gemini Vision API proxy
+│   │   ├── insect_metadata.py     # Bilingual metadata for all 10 insect classes
+│   │   ├── train_multiclass.py    # Reproducible 10-class EfficientNetB0 training script
+│   │   ├── requirements.txt       # Pinned Python dependencies
+│   │   └── Dockerfile             # Production backend container
+│   └── best_efficientnetb0.h5     # Original model artifact (binary sigmoid head)
+├── .env.example                   # Environment configuration template
+├── .gitignore                     # Excludes venv, .env, caches, artifacts
+├── docker-compose.yml             # Backend + Nginx frontend deployment
+├── CODEBASE_AUDIT.md              # Full audit findings & resolutions
+├── API_DOCUMENTATION.md           # REST API reference
+├── MODEL_DOCUMENTATION.md         # Model architecture & training notes
+└── SECURITY.md                    # Security controls & key rotation notice
+```
 
-## 🛠️ Tech Stack
+## Local Setup & Startup
 
-- **Model:** TensorFlow, Keras, EfficientNetB0 (pretrained CNN, fine-tuned for this classification task)
-- **Backend:** Python, REST APIs (serves predictions to the frontend)
-- **Frontend:** HTML, CSS, JavaScript
-- **Core Language Split:** JavaScript, HTML, CSS (UI) + Python (model & backend logic)
-
-## ✨ Features
-
-- Upload any image directly from the browser
-- Real-time classification using EfficientNetB0
-- REST API layer connecting frontend and backend cleanly
-- Responsive, simple UI for quick testing
-
-## 🧠 How It Works
-
-1. **Frontend** — User selects/uploads an image through the HTML/CSS/JS interface.
-2. **REST API call** — The image is sent from the frontend to the Python backend via an API request.
-3. **Model Inference** — The backend loads the EfficientNetB0 model (pretrained on ImageNet and adapted for this task) and runs prediction on the uploaded image.
-4. **Response** — The predicted class (and confidence score) is sent back and displayed instantly on the frontend.
-
-## 🚀 Getting Started
-
-### Prerequisites
-- Python 3.8+
-- pip
-
-### Installation
-
+### 1. Backend
 ```bash
-# Clone the repository
-git clone https://github.com/Tushar-1208-cyber/AI_PROJECT.git
-cd AI_PROJECT
-
-# Install Python dependencies
-pip install tensorflow keras flask numpy pillow
-
-# Run the backend server
+cd AI_PROJECT/backend
+pip install -r requirements.txt
+# Optional: set GEMINI_API_KEY in environment or .env for Gemini Vision fallback
 python app.py
 ```
-
-Then open the frontend HTML file in your browser (or navigate to the local server URL shown in the terminal) and upload an image to test the classifier.
-
-## 📂 Project Structure
-
+Production WSGI startup (Windows):
+```bash
+waitress-serve --host=0.0.0.0 --port=5000 app:app
 ```
-AI_PROJECT/
-├── AI_PROJECT/          # Core application files (frontend + backend)
-├── .vscode/             # Editor config
-└── README.md
+Production WSGI startup (Linux/macOS):
+```bash
+gunicorn --bind 0.0.0.0:5000 --workers 2 --threads 4 app:app
 ```
 
-## 📈 What I Learned
+### 2. Frontend
+```bash
+cd AI_PROJECT/ai
+python -m http.server 8000
+```
+Open `http://localhost:8000` in your browser. To point the frontend to a non-default backend URL, pass `?apiBaseUrl=https://your-api-host` or set `window.AGRIPEST_API_BASE_URL`.
 
-- Applying transfer learning with EfficientNetB0 instead of training a CNN from scratch
-- Connecting a Python ML backend to a JavaScript frontend using REST APIs
-- Handling real-time image upload and inference workflows end-to-end
+## Running Automated Tests
 
-## 🔮 Future Improvements
+Backend tests (`pytest`, mocked model & Gemini API):
+```bash
+pytest AI_PROJECT/backend/tests/test_api.py -v
+```
 
-- Add multi-class confidence visualization (bar chart of top predictions)
-- Deploy the app using Docker for easier setup
-- Add automated tests for the API endpoints
+Frontend tests (`node --test`, Node 18+):
+```bash
+node --test AI_PROJECT/ai/tests/frontend.test.mjs
+```
+
+## Docker Deployment
+```bash
+cp .env.example .env
+# Edit .env and set GEMINI_API_KEY
+docker compose up --build
+```
+- Frontend: `http://localhost:8000`
+- Backend: `http://localhost:5000` (health check at `/health`, readiness at `/ready`)
+- Recommended memory limit: `2 GB` for TensorFlow/Keras inference.
