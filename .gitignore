@@ -23,3 +23,11 @@ Thumbs.db
 # Training artifacts / temporary outputs
 artifacts/
 *.tmp
+
+# Persistent user data, SQLite databases, uploads, and backups
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
