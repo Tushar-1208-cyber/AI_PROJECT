@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title data-en="AgriPest - AI-Powered Pest Detection for Farmers" data-hi="AgriPest - किसानों के लिए AI-संचालित कीट पहचान">AgriPest - AI-Powered Pest Detection for Farmers</title>
-    <link rel="stylesheet" href="styles.css?v=5">
+    <link rel="stylesheet" href="styles.css?v=6">
 </head>
 <body>
     <header class="header">
@@ -374,10 +374,17 @@
                 <div class="history-header">
                     <div>
                         <h2 class="section-title" data-en="Recent Identifications" data-hi="हाल की पहचान">Recent Identifications</h2>
-                        <p class="section-subtitle" data-en="Saved locally in your browser via IndexedDB." data-hi="आपके ब्राउज़र में स्थानीय रूप से सहेजा गया।">Saved locally in your browser via IndexedDB.</p>
+                        <p class="section-subtitle" data-en="Saved permanently in SQLite &amp; your browser." data-hi="SQLite डेटाबेस और आपके ब्राउज़र में स्थायी रूप से सहेजा गया।">Saved permanently in SQLite &amp; your browser.</p>
                     </div>
-                    <button type="button" class="btn-secondary clear-history-btn" id="clearHistoryBtn" data-en="Clear History" data-hi="इतिहास साफ़ करें">Clear History</button>
+                    <div class="history-toolbar">
+                        <button type="button" class="btn-secondary" id="exportDataBtn" data-en="Export Data" data-hi="डेटा निर्यात करें">Export Data</button>
+                        <button type="button" class="btn-secondary" id="importDataBtn" data-en="Import Data" data-hi="डेटा आयात करें">Import Data</button>
+                        <button type="button" class="btn-secondary" id="backupDbBtn" data-en="Backup DB" data-hi="डेटाबेस बैकअप">Backup DB</button>
+                        <button type="button" class="btn-secondary clear-history-btn" id="clearHistoryBtn" data-en="Clear History" data-hi="इतिहास साफ़ करें">Clear History</button>
+                        <input type="file" id="importDataInput" accept="application/json,.json" hidden>
+                    </div>
                 </div>
+                <div id="historyStatusBanner" class="system-status-banner info" role="status" style="display: none;"></div>
                 <p id="historyEmpty" class="history-empty" data-en="No saved identifications yet." data-hi="अभी तक कोई पहचान सहेजी नहीं गई है।">No saved identifications yet.</p>
                 <div id="historyList" class="history-grid"></div>
             </div>
@@ -416,7 +423,7 @@
         </div>
     </footer>
 
-    <script src="config.js?v=5"></script>
-    <script src="script.js?v=5"></script>
+    <script src="config.js?v=6"></script>
+    <script src="script.js?v=6"></script>
 </body>
 </html>
