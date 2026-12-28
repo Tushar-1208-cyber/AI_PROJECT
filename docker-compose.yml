@@ -11,7 +11,10 @@ services:
     environment:
       - FLASK_DEBUG=false
       - MODEL_PATH=/app/best_efficientnetb0.h5
+      - AGRIPEST_DATA_DIR=/app/data
       - CORS_ORIGINS=http://localhost:8000,http://127.0.0.1:8000
+    volumes:
+      - ./data:/app/data
     restart: unless-stopped
     deploy:
       resources:
