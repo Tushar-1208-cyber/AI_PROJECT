@@ -293,3 +293,85 @@ def test_gemini_503_exhausts_3_retries_and_returns_friendly_503(monkeypatch):
         assert "fake-test-key" not in body["message"]
         assert mock_post.call_count == 4  # 1 initial + 3 retries
         assert [c.args[0] for c in mock_sleep.call_args_list] == [1, 2, 4]
+
+
+def test_persistent_storage_survives_restart_view_delete_export_import_backup(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "super-secret-do-not-export")
+
+    # 1. Boot first app instance, save preferences and multiple identifications
+    app1 = create_app({"TESTING": True, "SKIP_MODEL_LOAD": True, "DATA_DIR": str(tmp_path)})
+    c1 = app1.test_client()
+
+    pref_res = c1.put(
+        "/api/preferences",
+        json={"language": "hi", "default_crop": "Wheat", "default_plant_part": "Leaves", "gemini_api_key": "ignored"},
+    )
+    assert pref_res.status_code == 200
+    assert "gemini_api_key" not in pref_res.get_json()["preferences"]
+
+    mock_ok_1 = MagicMock(ok=True, status_code=200)
+    mock_ok_1.json.return_value = {
+        "candidates": [{"content": {"parts": [{"text": '{"is_insect": true, "scientific": "Coccinella septempunctata", "en": {"name": "Ladybird"}, "hi": {"name": "लेडीबर्ड"}}'}]}}]
+    }
+    mock_ok_2 = MagicMock(ok=True, status_code=200)
+    mock_ok_2.json.return_value = {
+        "candidates": [{"content": {"parts": [{"text": '{"is_insect": true, "scientific": "Lepidoptera", "en": {"name": "Caterpillar"}, "hi": {"name": "कैटरपिलर"}}'}]}}]
+    }
+
+    with patch("gemini_service.requests.post", side_effect=[mock_ok_1, mock_ok_2]):
+        r1 = c1.post("/analyze", json={"image": _make_base64_image("PNG"), "lang": "hi", "crop": "Wheat"})
+        r2 = c1.post("/analyze", json={"image": _make_base64_image("JPEG"), "lang": "en", "crop": "Rice"})
+        assert r1.status_code == 200 and r2.status_code == 200
+        id1 = r1.get_json()["record_id"]
+        img_url = r1.get_json()["image_url"]
+
+    # 2. Simulate full server/computer restart with a brand new app instance on same DATA_DIR
+    app2 = create_app({"TESTING": True, "SKIP_MODEL_LOAD": True, "DATA_DIR": str(tmp_path)})
+    c2 = app2.test_client()
+
+    prefs2 = c2.get("/api/preferences").get_json()["preferences"]
+    assert prefs2["language"] == "hi"
+    assert prefs2["default_crop"] == "Wheat"
+    assert prefs2["default_plant_part"] == "Leaves"
+
+    list_res = c2.get("/api/identifications").get_json()["identifications"]
+    assert len(list_res) == 2
+
+    # View specific record and fetch persisted image from data/uploads/
+    view_res = c2.get(f"/api/identifications/{id1}")
+    assert view_res.status_code == 200
+    assert view_res.get_json()["identification"]["result"]["scientific"] == "Coccinella septempunctata"
+
+    img_res = c2.get(img_url)
+    assert img_res.status_code == 200
+    assert len(img_res.data) > 0
+
+    # Export (must contain records & prefs, never secrets)
+    export_res = c2.get("/api/data/export")
+    assert export_res.status_code == 200
+    bundle = export_res.get_json()
+    assert "super-secret-do-not-export" not in str(bundle)
+    assert len(bundle["identifications"]) == 2
+
+    # Backup DB
+    backup_res = c2.post("/api/data/backup")
+    assert backup_res.status_code == 200
+    backup_name = backup_res.get_json()["backup_filename"]
+    assert (tmp_path / "backups" / backup_name).is_file()
+
+    # Delete one record, then re-import bundle (safe deduplication)
+    assert c2.delete(f"/api/identifications/{id1}").status_code == 200
+    assert len(c2.get("/api/identifications").get_json()["identifications"]) == 1
+
+    import_res = c2.post("/api/data/import", json=bundle)
+    assert import_res.status_code == 200
+    assert len(c2.get("/api/identifications").get_json()["identifications"]) == 2
+
+    # Sync IndexedDB records without duplicates
+    sync_res = c2.post(
+        "/api/identifications/sync",
+        json={"records": [{"id": 99, "timestamp": 1700000000000, "result": {"name": "Aphid"}}]},
+    )
+    assert sync_res.status_code == 200
+    assert sync_res.get_json()["synced_count"] == 1
+    assert len(c2.get("/api/identifications").get_json()["identifications"]) == 3
