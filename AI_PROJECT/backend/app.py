@@ -8,7 +8,7 @@ import threading
 import time
 from typing import Any, Deque, Dict, Optional, Tuple
 
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, Response, jsonify, request, send_from_directory
 from flask_cors import CORS
 from PIL import Image
 from werkzeug.exceptions import RequestEntityTooLarge
@@ -584,6 +584,14 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
     @app.route("/api/data/export", methods=["GET"])
     def api_data_export():
         try:
+            fmt = request.args.get("format", "json").lower()
+            if fmt == "zip":
+                zip_bytes = store.export_zip_bytes()
+                return Response(
+                    zip_bytes,
+                    mimetype="application/zip",
+                    headers={"Content-Disposition": "attachment; filename=agripest-backup.zip"},
+                )
             return jsonify({"success": True, **store.export_all()}), 200
         except StorageError as exc:
             return jsonify({"error": "Storage error", "message": str(exc)}), 500
@@ -591,13 +599,26 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
     @app.route("/api/data/import", methods=["POST"])
     def api_data_import():
         try:
+            if request.content_type and "multipart/form-data" in request.content_type:
+                if "file" not in request.files:
+                    return jsonify({"error": "Invalid request", "message": "No file uploaded in 'file' field."}), 400
+                uploaded = request.files["file"]
+                raw_bytes = uploaded.read()
+                if (uploaded.filename or "").lower().endswith(".zip") or raw_bytes[:2] == b"PK":
+                    summary = store.import_zip_bytes(raw_bytes)
+                else:
+                    import json as _json
+
+                    summary = store.import_bundle(_json.loads(raw_bytes.decode("utf-8")))
+                return jsonify({"success": True, **summary, "preferences": store.get_preferences()}), 200
+
             body = request.get_json(silent=True)
             if not isinstance(body, dict):
-                return jsonify({"error": "Invalid request", "message": "JSON backup bundle required."}), 400
+                return jsonify({"error": "Invalid request", "message": "JSON backup bundle or ZIP file required."}), 400
             summary = store.import_bundle(body)
             return jsonify({"success": True, **summary, "preferences": store.get_preferences()}), 200
-        except StorageError as exc:
-            return jsonify({"error": "Storage error", "message": str(exc)}), 500
+        except (StorageError, ValueError, UnicodeDecodeError) as exc:
+            return jsonify({"error": "Storage error", "message": str(exc)}), 400
 
     @app.route("/api/data/backup", methods=["POST"])
     def api_data_backup():
