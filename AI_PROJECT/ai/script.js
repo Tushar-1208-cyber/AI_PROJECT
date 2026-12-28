@@ -297,7 +297,7 @@
             partSel.value = prefs.default_plant_part;
         }
         if (prefs.language === 'hi' || prefs.language === 'en') {
-            switchLanguage(prefs.language, false);
+            switchLanguage(prefs.language, false, false);
         }
         return prefs;
     }
@@ -310,7 +310,7 @@
         banner.style.display = 'block';
     }
 
-    function switchLanguage(lang, persist = true) {
+    function switchLanguage(lang, persist = true, refreshHistory = true) {
         currentLang = lang === 'hi' ? 'hi' : 'en';
         if (persist) {
             persistPreferences({ language: currentLang });
@@ -387,7 +387,9 @@
         if (lastHealthStatus !== null) {
             renderSystemStatus(lastHealthStatus);
         }
-        renderHistoryList();
+        if (refreshHistory) {
+            renderHistoryList();
+        }
     }
 
     function renderSystemStatus(health) {
@@ -548,10 +550,20 @@
                 if (modal.parentNode) modal.parentNode.removeChild(modal);
             };
 
+            const modalStatus = document.createElement('p');
+            modalStatus.style.cssText = 'color:#FCA5A5;margin-top:0.75rem;font-size:0.95rem;display:none;text-align:center;';
+
             captureBtn.addEventListener('click', () => {
+                if (!video.videoWidth || !video.videoHeight) {
+                    modalStatus.textContent = t('cameraCaptureError');
+                    modalStatus.style.display = 'block';
+                    showInlineError(t('cameraCaptureError'));
+                    return;
+                }
+                modalStatus.style.display = 'none';
                 const canvas = document.createElement('canvas');
-                canvas.width = video.videoWidth || 640;
-                canvas.height = video.videoHeight || 480;
+                canvas.width = video.videoWidth;
+                canvas.height = video.videoHeight;
                 const ctx = canvas.getContext('2d');
                 if (!ctx) {
                     closeModal();
@@ -582,6 +594,7 @@
             controls.appendChild(captureBtn);
             controls.appendChild(cancelBtn);
             modal.appendChild(video);
+            modal.appendChild(modalStatus);
             modal.appendChild(controls);
             document.body.appendChild(modal);
         } catch (err) {
@@ -1280,7 +1293,7 @@
 
     if (typeof document !== 'undefined') {
         document.addEventListener('DOMContentLoaded', async () => {
-            switchLanguage('en', false);
+            switchLanguage('en', false, false);
             setupEventListeners();
             await loadAndApplyPreferences();
             await renderHistoryList();
@@ -1302,6 +1315,7 @@
         fetchAuthoritativeHistory,
         openMobileMenu,
         closeMobileMenu,
+        openCamera,
         HistoryStore,
         getState: () => ({ currentLang, lastPredictionResult, lastAnalyzedImageSrc })
     };
