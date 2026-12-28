@@ -405,4 +405,10 @@ test('preferences restore on reload and IndexedDB sync preserves local records',
     assert.equal(syncedPayload.records.length, 1);
     // Existing IndexedDB record was NOT deleted during sync
     assert.equal(store.length, 1);
+
+    // Calling fetchAuthoritativeHistory again must NOT re-sync already-synced records
+    syncedPayload = null;
+    store[0].synced = true;
+    await app.fetchAuthoritativeHistory();
+    assert.equal(syncedPayload, null);
 });
