@@ -355,6 +355,26 @@
         if (problemImg) {
             problemImg.setAttribute('alt', currentLang === 'hi' ? 'कृषि कीटों से प्रभावित फसल की पत्ती' : 'Crop leaf affected by agricultural pests');
         }
+        const solutionImg = document.getElementById('solutionImg');
+        if (solutionImg) {
+            solutionImg.setAttribute('alt', currentLang === 'hi' ? 'AI कीट पहचान स्मार्टफोन से फसल की पत्ती की जांच करते किसान' : 'Farmer inspecting crop leaf with AI pest detection smartphone');
+        }
+        const aphidImg = document.getElementById('galleryAphidImg');
+        if (aphidImg) {
+            aphidImg.setAttribute('alt', currentLang === 'hi' ? 'फसल के तने और पत्ती पर हरे एफिड' : 'Green aphids feeding on a crop stem and leaf');
+        }
+        const ladyImg = document.getElementById('galleryLadybugImg');
+        if (ladyImg) {
+            ladyImg.setAttribute('alt', currentLang === 'hi' ? 'हरी पत्ती पर सात-धब्बेदार लेडीबग' : 'Seven-spotted ladybug resting on a green leaf');
+        }
+        const catImg = document.getElementById('galleryCaterpillarImg');
+        if (catImg) {
+            catImg.setAttribute('alt', currentLang === 'hi' ? 'फसल की पत्ती पर हरा कैटरपिलर' : 'Green agricultural caterpillar on a crop leaf');
+        }
+        const mobileBtn = document.getElementById('mobileMenuBtn');
+        if (mobileBtn) {
+            mobileBtn.setAttribute('aria-label', currentLang === 'hi' ? 'नेविगेशन मेनू खोलें या बंद करें' : 'Toggle navigation menu');
+        }
 
         const analyzeBtn = document.getElementById('analyzeBtn');
         if (analyzeBtn && !analyzeBtn.disabled) {
@@ -864,8 +884,12 @@
                     : '';
                 const imgSrc = resolveRecordImageSrc(item);
 
+                const imgHtml = imgSrc
+                    ? `<img class="history-thumb" src="${imgSrc}" alt="${escapeHtml(localized.name || 'Insect')}">`
+                    : `<div class="history-thumb history-thumb-empty" aria-hidden="true" style="display:flex;align-items:center;justify-content:center;font-size:2.2rem;">🐛</div>`;
+
                 card.innerHTML = `
-                    <img class="history-thumb" src="${imgSrc}" alt="${escapeHtml(localized.name || 'Insect')}">
+                    ${imgHtml}
                     <div class="history-body">
                         <h4>${escapeHtml(localized.name || 'Unknown')}</h4>
                         <div class="history-meta">${escapeHtml(localized.harmful || '')}${escapeHtml(confStr)}<br>${escapeHtml(dateStr)}</div>
@@ -1005,6 +1029,7 @@
 
         document.querySelectorAll('.start-btn, .hero-cta').forEach((btn) => {
             btn.addEventListener('click', () => {
+                closeMobileMenu();
                 const el = document.getElementById('identify');
                 if (el) el.scrollIntoView({ behavior: 'smooth' });
             });
@@ -1188,10 +1213,69 @@
                 const target = document.querySelector(targetId);
                 if (target) {
                     e.preventDefault();
+                    closeMobileMenu();
                     target.scrollIntoView({ behavior: 'smooth', block: 'start' });
                 }
             });
         });
+
+        const mobileMenuBtn = document.getElementById('mobileMenuBtn');
+        const mobileNav = document.getElementById('mobileNav');
+        const backdrop = document.getElementById('mobileNavBackdrop');
+        if (mobileMenuBtn && mobileNav) {
+            mobileMenuBtn.addEventListener('click', () => {
+                const isOpen = mobileNav.classList.contains('is-open');
+                if (isOpen) closeMobileMenu();
+                else openMobileMenu();
+            });
+        }
+        if (backdrop) {
+            backdrop.addEventListener('click', closeMobileMenu);
+        }
+        if (typeof document !== 'undefined') {
+            document.addEventListener('keydown', (e) => {
+                if (e.key === 'Escape') {
+                    const nav = document.getElementById('mobileNav');
+                    if (nav && nav.classList.contains('is-open')) {
+                        closeMobileMenu(true);
+                    }
+                }
+            });
+        }
+        if (typeof window !== 'undefined') {
+            window.addEventListener('resize', () => {
+                if (window.innerWidth > 768) {
+                    closeMobileMenu();
+                }
+            });
+        }
+    }
+
+    function openMobileMenu() {
+        const nav = document.getElementById('mobileNav');
+        const btn = document.getElementById('mobileMenuBtn');
+        const backdrop = document.getElementById('mobileNavBackdrop');
+        if (nav) nav.classList.add('is-open');
+        if (btn) btn.setAttribute('aria-expanded', 'true');
+        if (backdrop) backdrop.hidden = false;
+        if (typeof document !== 'undefined' && document.body && document.body.classList) {
+            document.body.classList.add('menu-open');
+        }
+    }
+
+    function closeMobileMenu(restoreFocus = false) {
+        const nav = document.getElementById('mobileNav');
+        const btn = document.getElementById('mobileMenuBtn');
+        const backdrop = document.getElementById('mobileNavBackdrop');
+        if (nav) nav.classList.remove('is-open');
+        if (btn) {
+            btn.setAttribute('aria-expanded', 'false');
+            if (restoreFocus && btn.focus) btn.focus();
+        }
+        if (backdrop) backdrop.hidden = true;
+        if (typeof document !== 'undefined' && document.body && document.body.classList) {
+            document.body.classList.remove('menu-open');
+        }
     }
 
     if (typeof document !== 'undefined') {
@@ -1216,6 +1300,8 @@
         persistPreferences,
         loadAndApplyPreferences,
         fetchAuthoritativeHistory,
+        openMobileMenu,
+        closeMobileMenu,
         HistoryStore,
         getState: () => ({ currentLang, lastPredictionResult, lastAnalyzedImageSrc })
     };
