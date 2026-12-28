@@ -24,6 +24,7 @@
             cameraFallbackError: 'Camera access failed. Please upload an image file instead.',
             cameraCaptureError: 'Failed to capture photo from camera. Please try again.',
             analysisFailed: 'Identification failed. Please check that the backend server is running and try again.',
+            geminiBusy: 'Gemini AI service is temporarily busy (503). Please wait a few seconds and click Retry.',
             unknownStatus: 'Unknown / Uncertain',
             confidenceSuffix: 'confidence',
             gradcamUnavailable: 'Grad-CAM heatmap is available only when a verified multiclass CNN model is active.',
@@ -31,6 +32,10 @@
             deleteRecord: 'Delete',
             historyError: 'Could not access local browser history storage.',
             confirmClearHistory: 'Clear all saved identification history?',
+            previewAlt: 'Preview',
+            insectAlt: 'Insect',
+            gradcamOrigAlt: 'Original input',
+            gradcamOverlayAlt: 'Grad-CAM heatmap overlay',
             statusOffline: 'Backend server is not reachable. Start the backend (app.py or start.ps1) to enable identification.',
             statusSetupNeeded: 'Local model is binary-only (10-class model not yet trained) and GEMINI_API_KEY is not set in .env. UI, Crop selection, History, and Language toggle work; add GEMINI_API_KEY to .env for live identification.',
             statusGeminiReady: 'Connected (Gemini Vision Mode): Live identification is ready. Note: Local model is binary-only, so confidence bars and Grad-CAM are disabled.',
@@ -47,6 +52,7 @@
             cameraFallbackError: 'कैमरा उपलब्ध नहीं है। कृपया फ़ाइल अपलोड का उपयोग करें।',
             cameraCaptureError: 'कैमरे से फोटो लेने में त्रुटि हुई। कृपया पुनः प्रयास करें।',
             analysisFailed: 'पहचान विफल रही। कृपया जांचें कि बैकएंड सर्वर चल रहा है और पुनः प्रयास करें।',
+            geminiBusy: 'Gemini AI सेवा अभी अस्थायी रूप से व्यस्त है (503)। कृपया कुछ सेकंड प्रतीक्षा करें और पुनः प्रयास (Retry) पर क्लिक करें।',
             unknownStatus: 'अज्ञात / अनिश्चित',
             confidenceSuffix: 'विश्वास',
             gradcamUnavailable: 'Grad-CAM हीटमैप केवल सत्यापित मल्टीक्लास CNN मॉडल सक्रिय होने पर उपलब्ध है।',
@@ -54,6 +60,10 @@
             deleteRecord: 'हटाएं',
             historyError: 'ब्राउज़र इतिहास संग्रह तक पहुंचने में समस्या हुई।',
             confirmClearHistory: 'क्या आप सभी सहेजे गए पहचान रिकॉर्ड साफ़ करना चाहते हैं?',
+            previewAlt: 'पूर्वावलोकन',
+            insectAlt: 'कीट',
+            gradcamOrigAlt: 'मूल छवि',
+            gradcamOverlayAlt: 'Grad-CAM हीटमैप ओवरले',
             statusOffline: 'बैकएंड सर्वर उपलब्ध नहीं है। पहचान शुरू करने के लिए बैकएंड (app.py या start.ps1) चलाएं।',
             statusSetupNeeded: 'लोकल मॉडल केवल बाइनरी है (10-वर्ग मॉडल उपलब्ध नहीं) और .env में GEMINI_API_KEY सेट नहीं है। UI, फसल चयन, इतिहास और भाषा स्विच काम करते हैं; लाइव पहचान के लिए .env में GEMINI_API_KEY जोड़ें।',
             statusGeminiReady: 'कनेक्टेड (Gemini Vision मोड): लाइव पहचान तैयार है। नोट: लोकल मॉडल बाइनरी होने के कारण कॉन्फिडेंस बार और Grad-CAM बंद हैं।',
@@ -166,6 +176,11 @@
     function switchLanguage(lang) {
         currentLang = lang === 'hi' ? 'hi' : 'en';
 
+        const cropSel = document.getElementById('cropSelect');
+        const savedCrop = cropSel ? cropSel.value : '';
+        const partSel = document.getElementById('plantPartSelect');
+        const savedPart = partSel ? partSel.value : '';
+
         document.querySelectorAll('.lang-btn').forEach((btn) => {
             btn.classList.toggle('active', btn.dataset.lang === currentLang);
         });
@@ -179,10 +194,23 @@
 
         document.title = t('title');
 
-        const cropSel = document.getElementById('cropSelect');
-        if (cropSel) cropSel.setAttribute('aria-label', currentLang === 'hi' ? 'फसल चुनें' : 'Select crop');
-        const partSel = document.getElementById('plantPartSelect');
-        if (partSel) partSel.setAttribute('aria-label', currentLang === 'hi' ? 'प्रभावित भाग चुनें' : 'Select affected plant part');
+        if (cropSel) {
+            cropSel.value = savedCrop;
+            cropSel.setAttribute('aria-label', currentLang === 'hi' ? 'फसल चुनें' : 'Select crop');
+        }
+        if (partSel) {
+            partSel.value = savedPart;
+            partSel.setAttribute('aria-label', currentLang === 'hi' ? 'प्रभावित भाग चुनें' : 'Select affected plant part');
+        }
+
+        const previewImg = document.getElementById('previewImage');
+        if (previewImg) previewImg.setAttribute('alt', t('previewAlt'));
+        const resultImg = document.getElementById('resultImage');
+        if (resultImg) resultImg.setAttribute('alt', t('insectAlt'));
+        const gcOrig = document.getElementById('gradcamOriginal');
+        if (gcOrig) gcOrig.setAttribute('alt', t('gradcamOrigAlt'));
+        const gcOver = document.getElementById('gradcamOverlay');
+        if (gcOver) gcOver.setAttribute('alt', t('gradcamOverlayAlt'));
 
         const analyzeBtn = document.getElementById('analyzeBtn');
         if (analyzeBtn && !analyzeBtn.disabled) {
@@ -443,12 +471,59 @@
         });
     }
 
+    const LEGACY_HI_TERMS = {
+        'aphid': 'एफिड (माहू / चेपा)',
+        'ladybug': 'लेडीबग (सोनपंखी भृंग)',
+        'ladybird': 'लेडीबर्ड (सोनपंखी भृंग)',
+        'ladybird beetle': 'लेडीबर्ड भृंग',
+        'caterpillar': 'कैटरपिलर (इल्ली / सूंडी)',
+        'beetle': 'भृंग (बीटल)',
+        'grasshopper': 'टिड्डा (ग्रासहॉपर)',
+        'spider': 'मकड़ी',
+        'ant': 'चींटी',
+        'bee': 'मधुमक्खी',
+        'butterfly': 'तितली',
+        'moth': 'पतंगा (मॉथ)',
+        'unknown / not an insect': 'अज्ञात / कीट नहीं है',
+        'unknown insect': 'अज्ञात कीट',
+        'unknown': 'अज्ञात',
+        'yes - harmful': 'हाँ - हानिकारक',
+        'no - beneficial': 'नहीं - लाभकारी',
+        'variable': 'प्रजाति पर निर्भर',
+        'n/a': 'उपलब्ध नहीं',
+        'no description available.': 'कोई विवरण उपलब्ध नहीं है।'
+    };
+
+    function localizeResult(data, lang) {
+        if (data && data.translations && data.translations[lang]) {
+            return data.translations[lang];
+        }
+        if (lang !== 'hi' || !data) {
+            return data || {};
+        }
+        const mapTerm = (val) => {
+            if (!val) return val;
+            const key = String(val).trim().toLowerCase();
+            return LEGACY_HI_TERMS[key] || val;
+        };
+        return {
+            ...data,
+            name: mapTerm(data.name),
+            harmful: mapTerm(data.harmful),
+            family: mapTerm(data.family),
+            habitat: mapTerm(data.habitat),
+            description: mapTerm(data.description)
+        };
+    }
+
     function renderPredictionResult(data, imageSrc) {
+        lastPredictionResult = data;
+        lastAnalyzedImageSrc = imageSrc;
         const resultsSection = document.getElementById('results');
         const resultImage = document.getElementById('resultImage');
         if (!resultsSection || !resultImage) return;
 
-        const localized = (data.translations && data.translations[currentLang]) || data;
+        const localized = localizeResult(data, currentLang);
 
         resultImage.src = imageSrc;
 
@@ -582,8 +657,8 @@
             items.forEach((item) => {
                 const card = document.createElement('div');
                 card.className = 'history-card';
-                const localized = (item.result.translations && item.result.translations[currentLang]) || item.result;
-                const dateStr = new Date(item.timestamp).toLocaleString();
+                const localized = localizeResult(item.result, currentLang);
+                const dateStr = new Date(item.timestamp).toLocaleString(currentLang === 'hi' ? 'hi-IN' : 'en-US');
                 const confStr = typeof item.result.confidence === 'number'
                     ? ` · ${(item.result.confidence * 100).toFixed(1)}%`
                     : '';
@@ -662,6 +737,9 @@
 
             const payload = await resp.json().catch(() => ({}));
             if (!resp.ok || !payload.success) {
+                if (resp.status === 503 && payload.error === 'GEMINI_TEMPORARY_UNAVAILABLE') {
+                    throw new Error(t('geminiBusy'));
+                }
                 throw new Error(payload.message || t('analysisFailed'));
             }
 
