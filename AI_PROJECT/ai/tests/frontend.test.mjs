@@ -327,3 +327,46 @@ test('regression: upload-card::before has pointer-events: none and crop/plantPar
     assert.equal(capturedBody.crop, 'Wheat');
     assert.equal(capturedBody.plant_part, 'Leaves');
 });
+
+test('localization preserves selections and translates Ladybird, Caterpillar, Unknown, and legacy history', async () => {
+    const { app, elements } = loadAppWithMocks(async () => ({}));
+    elements.get('cropSelect').value = 'Wheat';
+    elements.get('plantPartSelect').value = 'Leaves';
+
+    // 1. Ladybird bilingual result preserves Latin scientific name
+    app.renderPredictionResult({
+        is_insect: true,
+        scientific: 'Coccinella septempunctata',
+        translations: {
+            en: { name: 'Ladybird', scientific: 'Coccinella septempunctata', harmful: 'No - Beneficial' },
+            hi: { name: 'लेडीबर्ड', scientific: 'Coccinella septempunctata', harmful: 'नहीं - लाभकारी' }
+        }
+    }, 'data:image/png;base64,ZmFrZQ==');
+
+    app.switchLanguage('hi');
+    assert.equal(elements.get('cropSelect').value, 'Wheat');
+    assert.equal(elements.get('plantPartSelect').value, 'Leaves');
+    assert.equal(elements.get('insectName').textContent, 'लेडीबर्ड');
+    assert.equal(elements.get('scientificName').textContent, 'Coccinella septempunctata');
+    assert.equal(elements.get('resultImage').getAttribute('alt'), 'कीट');
+    assert.equal(elements.get('previewImage').getAttribute('alt'), 'पूर्वावलोकन');
+
+    // 2. Legacy English-only saved history entry (Caterpillar) & Unknown result localize to Hindi
+    await app.HistoryStore.add({
+        timestamp: Date.now(),
+        thumbnail: 'data:...',
+        result: { name: 'Caterpillar', harmful: 'Yes - Harmful', scientific: 'Lepidoptera' }
+    });
+    app.renderPredictionResult({
+        is_insect: false,
+        name: 'Unknown / Not an Insect',
+        scientific: 'N/A',
+        harmful: 'Unknown'
+    }, 'data:image/png;base64,ZmFrZQ==');
+    assert.equal(elements.get('insectName').textContent, 'अज्ञात / कीट नहीं है');
+    assert.equal(elements.get('harmful').textContent, 'अज्ञात');
+
+    app.switchLanguage('en');
+    assert.equal(elements.get('insectName').textContent, 'Unknown / Not an Insect');
+    assert.equal(elements.get('resultImage').getAttribute('alt'), 'Insect');
+});
