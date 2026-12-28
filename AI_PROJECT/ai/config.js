@@ -1,23 +1,43 @@
-// Gemini API Configuration
-// यहाँ अपना Gemini API Key डालें
-// Get your API key from: https://makersuite.google.com/app/apikey
-// या https://aistudio.google.com/app/apikey
+// AgriPest Frontend Configuration
+// No API secrets are stored in client-side code. All AI & Gemini calls go through the Flask backend.
 
-const GEMINI_API_KEY = 'AIzaSyB1I6N5aIaHMX34hKD4Mr_xD8EwxVAFVj8';
+(function (globalScope) {
+    const queryParams = typeof window !== 'undefined'
+        ? new URLSearchParams(window.location.search)
+        : null;
 
-// Gemini API Endpoint - Using current models that support vision
-// gemini-1.5-flash: Fast model with vision support (recommended)
-// gemini-1.5-pro: More capable model with vision support
-const GEMINI_MODEL = 'gemini-1.5-flash';
-const GEMINI_API_URL = `https://generativelanguage.googleapis.com/v1/models/${GEMINI_MODEL}:generateContent?key=${GEMINI_API_KEY}`;
+    const overrideUrl =
+        (queryParams && queryParams.get('apiBaseUrl')) ||
+        (typeof window !== 'undefined' && window.AGRIPEST_API_BASE_URL) ||
+        null;
 
-// Custom Model API Configuration
-// Your trained EfficientNetB0 model backend
-const CUSTOM_MODEL_API_URL = 'http://localhost:5000/predict-detailed';
-const USE_CUSTOM_MODEL_FIRST = true; // Set to true to use your model first, then Gemini for enhancement
+    const defaultLocalUrl =
+        typeof window !== 'undefined' &&
+        window.location &&
+        window.location.hostname &&
+        window.location.hostname !== 'localhost' &&
+        window.location.hostname !== '127.0.0.1'
+            ? `${window.location.protocol}//${window.location.hostname}:5000`
+            : 'http://localhost:5000';
 
-// Export configuration
-if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { GEMINI_API_KEY, GEMINI_API_URL, GEMINI_MODEL, CUSTOM_MODEL_API_URL, USE_CUSTOM_MODEL_FIRST };
-}
+    const API_BASE_URL = (overrideUrl || defaultLocalUrl).replace(/\/+$/, '');
 
+    const config = {
+        API_BASE_URL,
+        ANALYZE_URL: `${API_BASE_URL}/analyze`,
+        PREDICT_DETAILED_URL: `${API_BASE_URL}/predict-detailed`,
+        GEMINI_PROXY_URL: `${API_BASE_URL}/predict-gemini`,
+        HEALTH_URL: `${API_BASE_URL}/health`,
+        METADATA_URL: `${API_BASE_URL}/metadata`,
+        MAX_FILE_SIZE_MB: 10,
+        MAX_FILE_SIZE_BYTES: 10 * 1024 * 1024,
+        ALLOWED_MIME_TYPES: ['image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif']
+    };
+
+    if (typeof window !== 'undefined') {
+        window.AGRIPEST_CONFIG = config;
+    }
+    if (typeof module !== 'undefined' && module.exports) {
+        module.exports = config;
+    }
+})(typeof window !== 'undefined' ? window : globalThis);
