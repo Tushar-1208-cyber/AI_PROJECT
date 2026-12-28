@@ -205,7 +205,37 @@ def test_gemini_proxy_failure_and_success(monkeypatch):
     with patch("gemini_service.requests.post", return_value=mock_resp):
         res_ok = client.post("/predict-gemini", json={"image": _make_base64_image()})
         assert res_ok.status_code == 200
-        assert res_ok.get_json()["name"] == "Aphid"
+        data_ok = res_ok.get_json()
+        assert data_ok["name"] == "Aphid"
+        assert "translations" in data_ok
+        assert data_ok["translations"]["en"]["scientific"] == "Aphidoidea"
+        assert data_ok["translations"]["hi"]["scientific"] == "Aphidoidea"
+
+    # Mocked bilingual Gemini response keeps Latin scientific name in both languages
+    mock_bilingual = MagicMock()
+    mock_bilingual.ok = True
+    mock_bilingual.status_code = 200
+    mock_bilingual.json.return_value = {
+        "candidates": [
+            {
+                "content": {
+                    "parts": [
+                        {
+                            "text": '{"is_insect": true, "scientific": "Coccinella septempunctata", "status_code": "beneficial", "en": {"name": "Seven-spotted Ladybird", "family": "Coccinellidae", "habitat": "Gardens", "harmful": "No - Beneficial", "recommendation": "Protect", "prevention": "Plant flowers", "description": "Feeds on aphids."}, "hi": {"name": "सात-धब्बेदार लेडीबर्ड", "family": "कोक्सिनेलिडे", "habitat": "बगीचे", "harmful": "नहीं - लाभकारी", "recommendation": "संरक्षण करें", "prevention": "फूल लगाएं", "description": "एफिड खाती है।"}}'
+                        }
+                    ]
+                }
+            }
+        ]
+    }
+    with patch("gemini_service.requests.post", return_value=mock_bilingual):
+        res_hi = client.post("/predict-gemini", json={"image": _make_base64_image(), "lang": "hi"})
+        assert res_hi.status_code == 200
+        body_hi = res_hi.get_json()
+        assert body_hi["name"] == "सात-धब्बेदार लेडीबर्ड"
+        assert body_hi["scientific"] == "Coccinella septempunctata"
+        assert body_hi["translations"]["en"]["name"] == "Seven-spotted Ladybird"
+        assert body_hi["translations"]["hi"]["scientific"] == "Coccinella septempunctata"
 
     # Mocked Gemini rate limit -> 429
     mock_429 = MagicMock()
@@ -214,3 +244,52 @@ def test_gemini_proxy_failure_and_success(monkeypatch):
     with patch("gemini_service.requests.post", return_value=mock_429):
         res_429 = client.post("/predict-gemini", json={"image": _make_base64_image()})
         assert res_429.status_code == 429
+
+
+def test_gemini_503_retries_with_backoff_and_recovers(monkeypatch):
+    app = create_app({"TESTING": True, "SKIP_MODEL_LOAD": True})
+    client = app.test_client()
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
+
+    mock_503 = MagicMock()
+    mock_503.ok = False
+    mock_503.status_code = 503
+    mock_503.json.return_value = {"error": {"code": 503, "message": "The model is overloaded.", "status": "UNAVAILABLE"}}
+
+    mock_ok = MagicMock()
+    mock_ok.ok = True
+    mock_ok.status_code = 200
+    mock_ok.json.return_value = {
+        "candidates": [{"content": {"parts": [{"text": '{"is_insect": true, "name": "Caterpillar"}'}]}}]
+    }
+
+    with patch("gemini_service.time.sleep") as mock_sleep, patch(
+        "gemini_service.requests.post", side_effect=[mock_503, mock_503, mock_ok]
+    ) as mock_post:
+        res = client.post("/predict-gemini", json={"image": _make_base64_image()})
+        assert res.status_code == 200
+        assert res.get_json()["name"] == "Caterpillar"
+        assert mock_post.call_count == 3
+        assert [c.args[0] for c in mock_sleep.call_args_list] == [1, 2]
+
+
+def test_gemini_503_exhausts_3_retries_and_returns_friendly_503(monkeypatch):
+    app = create_app({"TESTING": True, "SKIP_MODEL_LOAD": True})
+    client = app.test_client()
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
+
+    mock_503 = MagicMock()
+    mock_503.ok = False
+    mock_503.status_code = 503
+    mock_503.json.return_value = {"error": {"code": 503, "message": "The model is overloaded.", "status": "UNAVAILABLE"}}
+
+    with patch("gemini_service.time.sleep") as mock_sleep, patch(
+        "gemini_service.requests.post", return_value=mock_503
+    ) as mock_post:
+        res = client.post("/predict-gemini", json={"image": _make_base64_image()})
+        assert res.status_code == 503
+        body = res.get_json()
+        assert body["error"] == "GEMINI_TEMPORARY_UNAVAILABLE"
+        assert "fake-test-key" not in body["message"]
+        assert mock_post.call_count == 4  # 1 initial + 3 retries
+        assert [c.args[0] for c in mock_sleep.call_args_list] == [1, 2, 4]
