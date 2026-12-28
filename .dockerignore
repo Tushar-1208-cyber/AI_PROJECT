@@ -8,3 +8,8 @@
 .env.*
 *.log
 artifacts/
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
