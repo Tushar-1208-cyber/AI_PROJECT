@@ -467,3 +467,33 @@ def test_zip_export_import_restores_images_and_tempdir_cleans_without_winerror32
         s.restore_backup(full_bak)
         s._run_migrations()
         assert len(s.list_identifications()) == 2
+
+
+def test_non_insect_forces_uncertain_harmful_status_in_both_languages(monkeypatch):
+    app = create_app({"TESTING": True, "SKIP_MODEL_LOAD": True})
+    client = app.test_client()
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
+
+    mock_non_insect = MagicMock(ok=True, status_code=200)
+    mock_non_insect.json.return_value = {
+        "candidates": [
+            {
+                "content": {
+                    "parts": [
+                        {
+                            "text": '{"is_insect": false, "scientific": "N/A", "status_code": "beneficial", "en": {"name": "Unknown / Not an Insect", "harmful": "No - Beneficial"}, "hi": {"name": "अज्ञात / कीट नहीं है", "harmful": "नहीं - लाभकारी"}}'
+                        }
+                    ]
+                }
+            }
+        ]
+    }
+    with patch("gemini_service.requests.post", return_value=mock_non_insect):
+        res = client.post("/predict-gemini", json={"image": _make_base64_image(), "lang": "en"})
+        assert res.status_code == 200
+        body = res.get_json()
+        assert body["is_insect"] is False
+        assert body["status_code"] == "unknown"
+        assert body["harmful"] == "Uncertain / N/A"
+        assert body["translations"]["en"]["harmful"] == "Uncertain / N/A"
+        assert body["translations"]["hi"]["harmful"] == "अनिश्चित / लागू नहीं"
