@@ -1,6 +1,10 @@
 flask==3.0.0
 flask-cors==4.0.0
-tensorflow==2.15.0
+tensorflow==2.16.1
+keras==3.16.0
 numpy==1.24.3
 Pillow==10.1.0
-
+requests==2.33.1
+waitress>=3.0.0
+gunicorn>=21.2.0; platform_system != "Windows"
+pytest>=8.0.0
