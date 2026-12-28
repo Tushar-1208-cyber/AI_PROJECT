@@ -117,6 +117,9 @@ function loadAppWithMocks(fetchImpl) {
         AGRIPEST_CONFIG: {
             ANALYZE_URL: 'http://localhost:5000/analyze',
             HEALTH_URL: 'http://localhost:5000/health',
+            PREFERENCES_URL: 'http://localhost:5000/api/preferences',
+            IDENTIFICATIONS_URL: 'http://localhost:5000/api/identifications',
+            IDENTIFICATIONS_SYNC_URL: 'http://localhost:5000/api/identifications/sync',
             MAX_FILE_SIZE_BYTES: 10 * 1024 * 1024,
             ALLOWED_MIME_TYPES: ['image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif']
         },
@@ -369,4 +372,37 @@ test('localization preserves selections and translates Ladybird, Caterpillar, Un
     app.switchLanguage('en');
     assert.equal(elements.get('insectName').textContent, 'Unknown / Not an Insect');
     assert.equal(elements.get('resultImage').getAttribute('alt'), 'Insect');
+});
+
+test('preferences restore on reload and IndexedDB sync preserves local records', async () => {
+    let syncedPayload = null;
+    const { app, elements, store } = loadAppWithMocks(async (url, opts) => {
+        if (url.endsWith('/api/preferences')) {
+            return {
+                ok: true,
+                json: async () => ({
+                    success: true,
+                    preferences: { language: 'hi', default_crop: 'Tomato', default_plant_part: 'Leaves' }
+                })
+            };
+        }
+        if (url.endsWith('/api/identifications/sync')) {
+            syncedPayload = JSON.parse(opts.body);
+            return { ok: true, json: async () => ({ success: true, identifications: syncedPayload.records }) };
+        }
+        return { ok: true, json: async () => ({}) };
+    });
+
+    await app.HistoryStore.add({ timestamp: 1700000000000, thumbnail: 'data:image/png;base64,ZmFrZQ==', result: { name: 'Bee' } });
+    await app.loadAndApplyPreferences();
+
+    assert.equal(app.getState().currentLang, 'hi');
+    assert.equal(elements.get('cropSelect').value, 'Tomato');
+    assert.equal(elements.get('plantPartSelect').value, 'Leaves');
+
+    const history = await app.fetchAuthoritativeHistory();
+    assert.equal(history.length, 1);
+    assert.equal(syncedPayload.records.length, 1);
+    // Existing IndexedDB record was NOT deleted during sync
+    assert.equal(store.length, 1);
 });
