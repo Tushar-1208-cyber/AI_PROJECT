@@ -168,7 +168,7 @@ def identify_with_gemini(
 
     is_insect = bool(parsed.get("is_insect", True))
     scientific = str(parsed.get("scientific") or "N/A")
-    status_code = str(parsed.get("status_code") or ("unknown" if not is_insect else "")).lower()
+    status_code = "unknown" if not is_insect else str(parsed.get("status_code") or "").lower()
 
     def _build_lang_block(block: Any, fallback_block: Dict[str, Any], lang_key: str) -> Dict[str, Any]:
         src = block if isinstance(block, dict) else {}
@@ -180,12 +180,16 @@ def identify_with_gemini(
             else "Consult a local agricultural extension officer."
         )
         default_desc = "कोई विवरण उपलब्ध नहीं है।" if lang_key == "hi" else "No description available."
+        if not is_insect:
+            harmful_val = "अनिश्चित / लागू नहीं" if lang_key == "hi" else "Uncertain / N/A"
+        else:
+            harmful_val = str(src.get("harmful") or fallback_block.get("harmful") or ("अज्ञात" if lang_key == "hi" else "Unknown"))
         return {
             "name": str(src.get("name") or fallback_block.get("name") or (default_unknown if not is_insect else default_insect)),
             "scientific": scientific,
             "family": str(src.get("family") or fallback_block.get("family") or "N/A"),
             "habitat": str(src.get("habitat") or fallback_block.get("habitat") or "N/A"),
-            "harmful": str(src.get("harmful") or fallback_block.get("harmful") or ("अज्ञात" if lang_key == "hi" else "Unknown")),
+            "harmful": harmful_val,
             "status_code": status_code,
             "recommendation": str(src.get("recommendation") or fallback_block.get("recommendation") or default_rec),
             "prevention": str(src.get("prevention") or fallback_block.get("prevention") or ""),
