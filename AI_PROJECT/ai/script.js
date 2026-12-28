@@ -36,6 +36,11 @@
             insectAlt: 'Insect',
             gradcamOrigAlt: 'Original input',
             gradcamOverlayAlt: 'Grad-CAM heatmap overlay',
+            exportSuccess: 'Data exported successfully.',
+            importSuccess: 'Data imported successfully.',
+            importError: 'Failed to import backup JSON file.',
+            backupSuccess: 'Database backup created successfully.',
+            storageError: 'Could not save or load persistent storage.',
             statusOffline: 'Backend server is not reachable. Start the backend (app.py or start.ps1) to enable identification.',
             statusSetupNeeded: 'Local model is binary-only (10-class model not yet trained) and GEMINI_API_KEY is not set in .env. UI, Crop selection, History, and Language toggle work; add GEMINI_API_KEY to .env for live identification.',
             statusGeminiReady: 'Connected (Gemini Vision Mode): Live identification is ready. Note: Local model is binary-only, so confidence bars and Grad-CAM are disabled.',
@@ -64,6 +69,11 @@
             insectAlt: 'कीट',
             gradcamOrigAlt: 'मूल छवि',
             gradcamOverlayAlt: 'Grad-CAM हीटमैप ओवरले',
+            exportSuccess: 'डेटा सफलतापूर्वक निर्यात हो गया।',
+            importSuccess: 'डेटा सफलतापूर्वक आयात हो गया।',
+            importError: 'बैकअप JSON फ़ाइल आयात करने में त्रुटि हुई।',
+            backupSuccess: 'डेटाबेस बैकअप सफलतापूर्वक बन गया।',
+            storageError: 'स्थायी संग्रह (Storage) से डेटा पढ़ने या सहेजने में समस्या हुई।',
             statusOffline: 'बैकएंड सर्वर उपलब्ध नहीं है। पहचान शुरू करने के लिए बैकएंड (app.py या start.ps1) चलाएं।',
             statusSetupNeeded: 'लोकल मॉडल केवल बाइनरी है (10-वर्ग मॉडल उपलब्ध नहीं) और .env में GEMINI_API_KEY सेट नहीं है। UI, फसल चयन, इतिहास और भाषा स्विच काम करते हैं; लाइव पहचान के लिए .env में GEMINI_API_KEY जोड़ें।',
             statusGeminiReady: 'कनेक्टेड (Gemini Vision मोड): लाइव पहचान तैयार है। नोट: लोकल मॉडल बाइनरी होने के कारण कॉन्फिडेंस बार और Grad-CAM बंद हैं।',
@@ -173,8 +183,91 @@
         }
     };
 
-    function switchLanguage(lang) {
+    const PREFS_STORAGE_KEY = 'agripest_preferences_v1';
+
+    function saveLocalPreferences(prefs) {
+        try {
+            if (typeof localStorage !== 'undefined') {
+                const existing = loadLocalPreferences();
+                localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify({ ...existing, ...prefs }));
+            }
+        } catch (_err) {
+            // Ignore localStorage quota/private-mode errors
+        }
+    }
+
+    function loadLocalPreferences() {
+        try {
+            if (typeof localStorage !== 'undefined') {
+                const raw = localStorage.getItem(PREFS_STORAGE_KEY);
+                return raw ? JSON.parse(raw) : {};
+            }
+        } catch (_err) {
+            return {};
+        }
+        return {};
+    }
+
+    async function persistPreferences(updates) {
+        saveLocalPreferences(updates);
+        const cfg = getConfig();
+        if (!cfg.PREFERENCES_URL || typeof fetch !== 'function') return;
+        try {
+            await fetch(cfg.PREFERENCES_URL, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(updates)
+            });
+        } catch (_err) {
+            // Backend may be offline; localStorage still preserves preferences
+        }
+    }
+
+    async function loadAndApplyPreferences() {
+        let prefs = loadLocalPreferences();
+        const cfg = getConfig();
+        if (cfg.PREFERENCES_URL && typeof fetch === 'function') {
+            try {
+                const resp = await fetch(cfg.PREFERENCES_URL);
+                if (resp.ok) {
+                    const data = await resp.json();
+                    if (data && data.preferences) {
+                        prefs = { ...prefs, ...data.preferences };
+                        saveLocalPreferences(prefs);
+                    }
+                }
+            } catch (_err) {
+                // Fall back to localStorage preferences
+            }
+        }
+
+        const cropSel = document.getElementById('cropSelect');
+        if (cropSel && typeof prefs.default_crop === 'string') {
+            cropSel.value = prefs.default_crop;
+        }
+        const partSel = document.getElementById('plantPartSelect');
+        if (partSel && typeof prefs.default_plant_part === 'string') {
+            partSel.value = prefs.default_plant_part;
+        }
+        if (prefs.language === 'hi' || prefs.language === 'en') {
+            switchLanguage(prefs.language, false);
+        }
+        return prefs;
+    }
+
+    function showHistoryStatus(message, isError = false) {
+        const banner = document.getElementById('historyStatusBanner');
+        if (!banner) return;
+        banner.className = `system-status-banner ${isError ? 'offline' : 'info'}`;
+        banner.textContent = message;
+        banner.style.display = 'block';
+    }
+
+    function switchLanguage(lang, persist = true) {
         currentLang = lang === 'hi' ? 'hi' : 'en';
+        if (persist) {
+            persistPreferences({ language: currentLang });
+        }
 
         const cropSel = document.getElementById('cropSelect');
         const savedCrop = cropSel ? cropSel.value : '';
@@ -644,13 +737,63 @@
         });
     }
 
+    function resolveRecordImageSrc(item) {
+        const cfg = getConfig();
+        if (item.image_url) {
+            if (item.image_url.startsWith('http') || item.image_url.startsWith('data:')) {
+                return item.image_url;
+            }
+            return `${cfg.API_BASE_URL || ''}${item.image_url}`;
+        }
+        return item.thumbnail || '';
+    }
+
+    async function fetchAuthoritativeHistory() {
+        const cfg = getConfig();
+        let idbItems = [];
+        try {
+            idbItems = await HistoryStore.getAll();
+        } catch (_err) {
+            idbItems = [];
+        }
+
+        if (cfg.IDENTIFICATIONS_URL && typeof fetch === 'function') {
+            try {
+                // Safely sync any unsynced IndexedDB records into SQLite without deleting IndexedDB
+                if (idbItems.length > 0 && cfg.IDENTIFICATIONS_SYNC_URL) {
+                    const syncResp = await fetch(cfg.IDENTIFICATIONS_SYNC_URL, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ records: idbItems })
+                    });
+                    if (syncResp.ok) {
+                        const syncData = await syncResp.json();
+                        if (Array.isArray(syncData.identifications)) {
+                            return syncData.identifications;
+                        }
+                    }
+                }
+                const resp = await fetch(cfg.IDENTIFICATIONS_URL);
+                if (resp.ok) {
+                    const data = await resp.json();
+                    if (Array.isArray(data.identifications)) {
+                        return data.identifications;
+                    }
+                }
+            } catch (_err) {
+                // Backend offline; fall back to IndexedDB
+            }
+        }
+        return idbItems;
+    }
+
     async function renderHistoryList() {
         const listEl = document.getElementById('historyList');
         const emptyEl = document.getElementById('historyEmpty');
         if (!listEl || !emptyEl) return;
 
         try {
-            const items = await HistoryStore.getAll();
+            const items = await fetchAuthoritativeHistory();
             listEl.innerHTML = '';
             if (!items.length) {
                 emptyEl.style.display = 'block';
@@ -666,9 +809,10 @@
                 const confStr = typeof item.result.confidence === 'number'
                     ? ` · ${(item.result.confidence * 100).toFixed(1)}%`
                     : '';
+                const imgSrc = resolveRecordImageSrc(item);
 
                 card.innerHTML = `
-                    <img class="history-thumb" src="${item.thumbnail}" alt="${escapeHtml(localized.name || 'Insect')}">
+                    <img class="history-thumb" src="${imgSrc}" alt="${escapeHtml(localized.name || 'Insect')}">
                     <div class="history-body">
                         <h4>${escapeHtml(localized.name || 'Unknown')}</h4>
                         <div class="history-meta">${escapeHtml(localized.harmful || '')}${escapeHtml(confStr)}<br>${escapeHtml(dateStr)}</div>
@@ -681,14 +825,27 @@
 
                 card.querySelector('.history-view-btn').addEventListener('click', () => {
                     lastPredictionResult = item.result;
-                    lastAnalyzedImageSrc = item.thumbnail;
-                    renderPredictionResult(item.result, item.thumbnail);
+                    lastAnalyzedImageSrc = imgSrc;
+                    renderPredictionResult(item.result, imgSrc);
+                    if (item.id) {
+                        persistPreferences({ last_viewed_record_id: item.id });
+                    }
                     const resultsSec = document.getElementById('results');
                     if (resultsSec) resultsSec.scrollIntoView({ behavior: 'smooth' });
                 });
 
                 card.querySelector('.history-del-btn').addEventListener('click', async () => {
-                    await HistoryStore.remove(item.id);
+                    const cfg = getConfig();
+                    if (item.id && cfg.IDENTIFICATIONS_URL && typeof fetch === 'function') {
+                        try {
+                            await fetch(`${cfg.IDENTIFICATIONS_URL}/${item.id}`, { method: 'DELETE' });
+                        } catch (_err) {
+                            showHistoryStatus(t('storageError'), true);
+                        }
+                    }
+                    try {
+                        await HistoryStore.remove(item.id);
+                    } catch (_err) {}
                     renderHistoryList();
                 });
 
@@ -851,8 +1008,105 @@
                 if (typeof window !== 'undefined' && window.confirm && !window.confirm(t('confirmClearHistory'))) {
                     return;
                 }
-                await HistoryStore.clear();
+                const cfg = getConfig();
+                if (cfg.IDENTIFICATIONS_URL && typeof fetch === 'function') {
+                    try {
+                        await fetch(cfg.IDENTIFICATIONS_URL, { method: 'DELETE' });
+                    } catch (_err) {
+                        showHistoryStatus(t('storageError'), true);
+                    }
+                }
+                try {
+                    await HistoryStore.clear();
+                } catch (_err) {}
                 renderHistoryList();
+            });
+        }
+
+        const cropSel = document.getElementById('cropSelect');
+        if (cropSel) {
+            cropSel.addEventListener('change', (e) => persistPreferences({ default_crop: e.target.value }));
+        }
+        const partSel = document.getElementById('plantPartSelect');
+        if (partSel) {
+            partSel.addEventListener('change', (e) => persistPreferences({ default_plant_part: e.target.value }));
+        }
+
+        const exportBtn = document.getElementById('exportDataBtn');
+        if (exportBtn) {
+            exportBtn.addEventListener('click', async () => {
+                const cfg = getConfig();
+                try {
+                    let bundle = null;
+                    if (cfg.DATA_EXPORT_URL && typeof fetch === 'function') {
+                        const resp = await fetch(cfg.DATA_EXPORT_URL);
+                        if (resp.ok) bundle = await resp.json();
+                    }
+                    if (!bundle) {
+                        bundle = {
+                            exported_at: new Date().toISOString(),
+                            preferences: loadLocalPreferences(),
+                            identifications: await HistoryStore.getAll()
+                        };
+                    }
+                    const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `agripest-data-${new Date().toISOString().slice(0, 10)}.json`;
+                    document.body.appendChild(a);
+                    a.click();
+                    document.body.removeChild(a);
+                    URL.revokeObjectURL(url);
+                    showHistoryStatus(t('exportSuccess'));
+                } catch (_err) {
+                    showHistoryStatus(t('storageError'), true);
+                }
+            });
+        }
+
+        const importBtn = document.getElementById('importDataBtn');
+        const importInput = document.getElementById('importDataInput');
+        if (importBtn && importInput) {
+            importBtn.addEventListener('click', () => importInput.click());
+            importInput.addEventListener('change', async (e) => {
+                const file = e.target.files && e.target.files[0];
+                if (!file) return;
+                try {
+                    const text = await file.text();
+                    const parsed = JSON.parse(text);
+                    const cfg = getConfig();
+                    if (cfg.DATA_IMPORT_URL && typeof fetch === 'function') {
+                        const resp = await fetch(cfg.DATA_IMPORT_URL, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify(parsed)
+                        });
+                        if (!resp.ok) throw new Error('Import failed');
+                    }
+                    await loadAndApplyPreferences();
+                    await renderHistoryList();
+                    showHistoryStatus(t('importSuccess'));
+                } catch (_err) {
+                    showHistoryStatus(t('importError'), true);
+                } finally {
+                    importInput.value = '';
+                }
+            });
+        }
+
+        const backupBtn = document.getElementById('backupDbBtn');
+        if (backupBtn) {
+            backupBtn.addEventListener('click', async () => {
+                const cfg = getConfig();
+                try {
+                    const resp = await fetch(cfg.DATA_BACKUP_URL, { method: 'POST' });
+                    const data = await resp.json().catch(() => ({}));
+                    if (!resp.ok || !data.success) throw new Error('Backup failed');
+                    showHistoryStatus(`${t('backupSuccess')} (${data.backup_filename})`);
+                } catch (_err) {
+                    showHistoryStatus(t('storageError'), true);
+                }
             });
         }
 
@@ -870,10 +1124,11 @@
     }
 
     if (typeof document !== 'undefined') {
-        document.addEventListener('DOMContentLoaded', () => {
-            switchLanguage('en');
+        document.addEventListener('DOMContentLoaded', async () => {
+            switchLanguage('en', false);
             setupEventListeners();
-            renderHistoryList();
+            await loadAndApplyPreferences();
+            await renderHistoryList();
             checkBackendHealth();
         });
     }
@@ -887,6 +1142,9 @@
         renderPredictionResult,
         renderSystemStatus,
         checkBackendHealth,
+        persistPreferences,
+        loadAndApplyPreferences,
+        fetchAuthoritativeHistory,
         HistoryStore,
         getState: () => ({ currentLang, lastPredictionResult, lastAnalyzedImageSrc })
     };
