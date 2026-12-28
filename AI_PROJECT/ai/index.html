@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title data-en="AgriPest - AI-Powered Pest Detection for Farmers" data-hi="AgriPest - किसानों के लिए AI-संचालित कीट पहचान">AgriPest - AI-Powered Pest Detection for Farmers</title>
-    <link rel="stylesheet" href="styles.css?v=7">
+    <link rel="stylesheet" href="styles.css?v=10">
 </head>
 <body>
     <header class="header">
@@ -23,24 +23,31 @@
                     <p class="logo-subtitle" data-en="AI-Powered Pest Detection for Farmers" data-hi="किसानों के लिए AI-संचालित कीट पहचान">AI-Powered Pest Detection for Farmers</p>
                 </div>
             </div>
-            <nav class="nav">
+            <nav class="nav" id="mobileNav" aria-label="Primary navigation">
                 <ul>
                     <li><a href="#home" data-en="Home" data-hi="होम">Home</a></li>
                     <li><a href="#identify" data-en="Identify" data-hi="पहचानें">Identify</a></li>
                     <li><a href="#gallery" data-en="Gallery" data-hi="गैलरी">Gallery</a></li>
                     <li><a href="#about" data-en="About" data-hi="के बारे में">About</a></li>
+                    <li class="mobile-only-cta"><button type="button" class="btn-primary start-btn" data-en="Start Identifying →" data-hi="पहचान शुरू करें →">Start Identifying →</button></li>
                 </ul>
             </nav>
             <div class="header-actions">
                 <div class="language-switcher">
                     <span class="lang-icon">🌐</span>
-                    <button class="lang-btn active" data-lang="en">English</button>
-                    <button class="lang-btn" data-lang="hi">हिंदी</button>
+                    <button type="button" class="lang-btn active" data-lang="en">English</button>
+                    <button type="button" class="lang-btn" data-lang="hi">हिंदी</button>
                 </div>
-                <button class="btn-primary start-btn" data-en="Start Identifying →" data-hi="पहचान शुरू करें →">Start Identifying →</button>
+                <button type="button" class="btn-primary start-btn desktop-only-cta" data-en="Start Identifying →" data-hi="पहचान शुरू करें →">Start Identifying →</button>
+                <button type="button" class="mobile-menu-btn" id="mobileMenuBtn" aria-expanded="false" aria-controls="mobileNav" aria-label="Toggle navigation menu">
+                    <span class="hamburger-line"></span>
+                    <span class="hamburger-line"></span>
+                    <span class="hamburger-line"></span>
+                </button>
             </div>
         </div>
     </header>
+    <div class="mobile-nav-backdrop" id="mobileNavBackdrop" hidden></div>
 
     <main>
         <!-- Hero Section -->
@@ -163,12 +170,7 @@
                 <div class="section-content">
                     <div class="content-left">
                         <div class="solution-graphic">
-                            <div class="graphic-shapes">
-                                <div class="shape shape-1"></div>
-                                <div class="shape shape-2"></div>
-                                <div class="shape shape-3"></div>
-                                <div class="shape shape-4"></div>
-                            </div>
+                            <img src="assets/solution-ai-scouting.svg" alt="Farmer inspecting crop leaf with AI pest detection smartphone" class="solution-img" id="solutionImg" width="640" height="480">
                         </div>
                     </div>
                     <div class="content-right">
@@ -397,17 +399,17 @@
                 <p class="section-subtitle" data-en="Learn to recognize these insects and understand their impact." data-hi="इन कीटों को पहचानना सीखें और उनके प्रभाव को समझें।">Learn to recognize these insects and understand their impact.</p>
                 <div class="insects-gallery">
                     <div class="insect-item">
-                        <div class="insect-image" style="background: linear-gradient(135deg, #50C878 0%, #2E8B57 100%);"></div>
+                        <img src="assets/aphid.jpg" alt="Green aphids feeding on a crop stem and leaf" class="insect-image" id="galleryAphidImg" width="400" height="300" loading="lazy">
                         <h4 data-en="Aphid" data-hi="एफिड">Aphid</h4>
                         <p data-en="Harmful - Feed on plant sap" data-hi="हानिकारक - पौधे के रस पर भोजन करते हैं">Harmful - Feed on plant sap</p>
                     </div>
                     <div class="insect-item">
-                        <div class="insect-image" style="background: linear-gradient(135deg, #FF6B6B 0%, #C92A2A 100%);"></div>
+                        <img src="assets/ladybug.jpg" alt="Seven-spotted ladybug resting on a green leaf" class="insect-image" id="galleryLadybugImg" width="400" height="300" loading="lazy">
                         <h4 data-en="Ladybug" data-hi="लेडीबग">Ladybug</h4>
                         <p data-en="Beneficial - Preys on aphids" data-hi="लाभकारी - एफिड पर शिकार करता है">Beneficial - Preys on aphids</p>
                     </div>
                     <div class="insect-item">
-                        <div class="insect-image" style="background: linear-gradient(135deg, #4ECDC4 0%, #2C7873 100%);"></div>
+                        <img src="assets/caterpillar.jpg" alt="Green agricultural caterpillar on a crop leaf" class="insect-image" id="galleryCaterpillarImg" width="400" height="300" loading="lazy">
                         <h4 data-en="Caterpillar" data-hi="कैटरपिलर">Caterpillar</h4>
                         <p data-en="Harmful - Eats plant leaves" data-hi="हानिकारक - पौधे की पत्तियां खाता है">Harmful - Eats plant leaves</p>
                     </div>
@@ -423,7 +425,7 @@
         </div>
     </footer>
 
-    <script src="config.js?v=8"></script>
-    <script src="script.js?v=8"></script>
+    <script src="config.js?v=10"></script>
+    <script src="script.js?v=10"></script>
 </body>
 </html>
