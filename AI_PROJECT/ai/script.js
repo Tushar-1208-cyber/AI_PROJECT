@@ -171,6 +171,53 @@
             });
         },
 
+        async removeByRecordOrTimestamp(sqlId, timestamp) {
+            const db = await this.open();
+            const items = await this.getAll();
+            const toDelete = items.filter(
+                (r) => r.id === sqlId || r.record_id === sqlId || (timestamp && r.timestamp === timestamp)
+            );
+            if (!toDelete.length) {
+                db.close && db.close();
+                return;
+            }
+            return new Promise((resolve, reject) => {
+                const tx = db.transaction(this.STORE_NAME, 'readwrite');
+                tx.oncomplete = () => db.close && db.close();
+                const store = tx.objectStore(this.STORE_NAME);
+                toDelete.forEach((r) => store.delete(r.id));
+                tx.oncomplete = () => {
+                    db.close && db.close();
+                    resolve();
+                };
+                tx.onerror = () => reject(tx.error || new Error('Failed to delete matching records'));
+            });
+        },
+
+        async markSynced(ids, sqlMap) {
+            if (!ids.length) return;
+            const db = await this.open();
+            const items = await this.getAll();
+            return new Promise((resolve, reject) => {
+                const tx = db.transaction(this.STORE_NAME, 'readwrite');
+                const store = tx.objectStore(this.STORE_NAME);
+                items.forEach((r) => {
+                    if (ids.includes(r.id)) {
+                        store.put({
+                            ...r,
+                            synced: true,
+                            record_id: (sqlMap && sqlMap[r.timestamp]) || r.record_id || null
+                        });
+                    }
+                });
+                tx.oncomplete = () => {
+                    db.close && db.close();
+                    resolve();
+                };
+                tx.onerror = () => reject(tx.error || new Error('Failed to mark synced'));
+            });
+        },
+
         async clear() {
             const db = await this.open();
             return new Promise((resolve, reject) => {
@@ -759,16 +806,22 @@
 
         if (cfg.IDENTIFICATIONS_URL && typeof fetch === 'function') {
             try {
-                // Safely sync any unsynced IndexedDB records into SQLite without deleting IndexedDB
-                if (idbItems.length > 0 && cfg.IDENTIFICATIONS_SYNC_URL) {
+                // Only sync legacy/unsynced IndexedDB records into SQLite without deleting IndexedDB
+                const unsynced = idbItems.filter((r) => !r.synced && !r.record_id);
+                if (unsynced.length > 0 && cfg.IDENTIFICATIONS_SYNC_URL) {
                     const syncResp = await fetch(cfg.IDENTIFICATIONS_SYNC_URL, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ records: idbItems })
+                        body: JSON.stringify({ records: unsynced })
                     });
                     if (syncResp.ok) {
                         const syncData = await syncResp.json();
                         if (Array.isArray(syncData.identifications)) {
+                            const tsMap = {};
+                            syncData.identifications.forEach((s) => {
+                                if (s && s.timestamp) tsMap[s.timestamp] = s.id;
+                            });
+                            await HistoryStore.markSynced(unsynced.map((u) => u.id), tsMap).catch(() => {});
                             return syncData.identifications;
                         }
                     }
@@ -844,7 +897,11 @@
                         }
                     }
                     try {
-                        await HistoryStore.remove(item.id);
+                        if (HistoryStore.removeByRecordOrTimestamp) {
+                            await HistoryStore.removeByRecordOrTimestamp(item.id, item.timestamp);
+                        } else {
+                            await HistoryStore.remove(item.id);
+                        }
                     } catch (_err) {}
                     renderHistoryList();
                 });
@@ -911,12 +968,14 @@
             const resultsSection = document.getElementById('results');
             if (resultsSection) resultsSection.scrollIntoView({ behavior: 'smooth' });
 
-            // Save to IndexedDB history
+            // Save to IndexedDB history (marked synced if backend already persisted it)
             try {
                 const thumb = await makeThumbnail(previewImage.src);
                 await HistoryStore.add({
                     timestamp: Date.now(),
                     thumbnail: thumb,
+                    record_id: payload.record_id || null,
+                    synced: Boolean(payload.record_id),
                     result: payload
                 });
                 renderHistoryList();
