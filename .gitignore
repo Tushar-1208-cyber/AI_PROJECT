@@ -26,6 +26,7 @@ artifacts/
 
 # Persistent user data, SQLite databases, uploads, and backups
 data/
+datasets/
 *.db
 *.db-wal
 *.db-shm
