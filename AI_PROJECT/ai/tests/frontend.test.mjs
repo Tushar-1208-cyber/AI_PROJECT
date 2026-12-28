@@ -1,0 +1,329 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+
+const require = createRequire(import.meta.url);
+
+function createMockDOM() {
+    const elements = new Map();
+    const listeners = {};
+
+    function makeEl(id, tag = 'div') {
+        const el = {
+            id,
+            tagName: tag.toUpperCase(),
+            style: {},
+            dataset: {},
+            attributes: {},
+            children: [],
+            classList: {
+                _set: new Set(),
+                add(c) { this._set.add(c); },
+                remove(c) { this._set.delete(c); },
+                toggle(c, force) {
+                    if (force === undefined) {
+                        if (this._set.has(c)) this._set.delete(c);
+                        else this._set.add(c);
+                    } else if (force) this._set.add(c);
+                    else this._set.delete(c);
+                },
+                contains(c) { return this._set.has(c); }
+            },
+            value: '',
+            src: '',
+            textContent: '',
+            innerHTML: '',
+            disabled: false,
+            complete: true,
+            naturalWidth: 100,
+            naturalHeight: 100,
+            _listeners: {},
+            addEventListener(type, fn) {
+                this._listeners[type] = this._listeners[type] || [];
+                this._listeners[type].push(fn);
+            },
+            click() {
+                (this._listeners.click || []).forEach((fn) => fn({ target: this }));
+            },
+            getAttribute(k) { return this.attributes[k] ?? null; },
+            setAttribute(k, v) { this.attributes[k] = v; },
+            removeAttribute(k) { delete this.attributes[k]; if (k === 'src') this.src = ''; },
+            appendChild(c) { this.children.push(c); return c; },
+            scrollIntoView() {},
+            querySelector() { return null; }
+        };
+        if (id) elements.set(id, el);
+        return el;
+    }
+
+    const ids = [
+        'imageInput', 'previewImage', 'previewArea', 'uploadButtons',
+        'results', 'resultImage', 'insectName', 'scientificName',
+        'family', 'habitat', 'harmful', 'prevention', 'recommendation',
+        'description', 'statusBadge', 'confidenceDashboard', 'topPredictionsList',
+        'gradcamSection', 'gradcamGrid', 'gradcamOriginal', 'gradcamOverlay', 'gradcamNotice',
+        'inlineErrorBanner', 'inlineErrorText', 'retryBtn', 'analyzeBtn', 'removeBtn',
+        'cropSelect', 'plantPartSelect', 'historyList', 'historyEmpty', 'clearHistoryBtn',
+        'cameraBtn', 'uploadPhotoBtn', 'systemStatusBanner'
+    ];
+    ids.forEach((id) => makeEl(id));
+
+    const langEn = makeEl('langEn', 'button');
+    langEn.dataset.lang = 'en';
+    const langHi = makeEl('langHi', 'button');
+    langHi.dataset.lang = 'hi';
+
+    const doc = {
+        title: '',
+        body: makeEl('body', 'body'),
+        getElementById(id) { return elements.get(id) || null; },
+        querySelector(sel) {
+            if (sel === '.upload-buttons') return elements.get('uploadButtons');
+            if (sel === '.analyze-btn') return elements.get('analyzeBtn');
+            return null;
+        },
+        querySelectorAll(sel) {
+            if (sel === '.lang-btn') return [langEn, langHi];
+            return [];
+        },
+        createElement(tag) {
+            if (tag === 'canvas') {
+                return {
+                    width: 0,
+                    height: 0,
+                    getContext() { return { drawImage() {} }; },
+                    toDataURL() { return 'data:image/jpeg;base64,ZmFrZQ=='; },
+                    toBlob(cb) { cb(null); }
+                };
+            }
+            return makeEl(null, tag);
+        },
+        addEventListener(type, fn) {
+            listeners[type] = listeners[type] || [];
+            listeners[type].push(fn);
+        }
+    };
+
+    return { doc, elements };
+}
+
+function loadAppWithMocks(fetchImpl) {
+    const { doc, elements } = createMockDOM();
+    const store = [];
+    globalThis.window = {
+        AGRIPEST_CONFIG: {
+            ANALYZE_URL: 'http://localhost:5000/analyze',
+            HEALTH_URL: 'http://localhost:5000/health',
+            MAX_FILE_SIZE_BYTES: 10 * 1024 * 1024,
+            ALLOWED_MIME_TYPES: ['image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif']
+        },
+        confirm: () => true
+    };
+    globalThis.document = doc;
+    globalThis.fetch = fetchImpl;
+    globalThis.FileReader = class {
+        readAsDataURL(file) {
+            if (file && file.failRead) {
+                this.onerror && this.onerror(new Error('read fail'));
+                return;
+            }
+            this.onload && this.onload({ target: { result: 'data:image/png;base64,ZmFrZQ==' } });
+        }
+    };
+    globalThis.Image = class {
+        constructor() { this.width = 100; this.height = 100; }
+        set src(_v) { setTimeout(() => this.onload && this.onload(), 0); }
+    };
+    globalThis.indexedDB = {
+        open() {
+            const req = {};
+            setTimeout(() => {
+                req.result = {
+                    objectStoreNames: { contains: () => true },
+                    transaction() {
+                        return {
+                            objectStore() {
+                                return {
+                                    add(rec) {
+                                        const r = {};
+                                        const item = { ...rec, id: store.length + 1 };
+                                        store.push(item);
+                                        setTimeout(() => { r.result = item.id; r.onsuccess && r.onsuccess(); }, 0);
+                                        return r;
+                                    },
+                                    getAll() {
+                                        const r = {};
+                                        setTimeout(() => { r.result = [...store]; r.onsuccess && r.onsuccess(); }, 0);
+                                        return r;
+                                    },
+                                    delete(id) {
+                                        const r = {};
+                                        const idx = store.findIndex((x) => x.id === id);
+                                        if (idx >= 0) store.splice(idx, 1);
+                                        setTimeout(() => { r.onsuccess && r.onsuccess(); }, 0);
+                                        return r;
+                                    },
+                                    clear() {
+                                        const r = {};
+                                        store.length = 0;
+                                        setTimeout(() => { r.onsuccess && r.onsuccess(); }, 0);
+                                        return r;
+                                    }
+                                };
+                            }
+                        };
+                    }
+                };
+                req.onsuccess && req.onsuccess();
+            }, 0);
+            return req;
+        }
+    };
+
+    delete require.cache[require.resolve('../script.js')];
+    const app = require('../script.js');
+    return { app, elements, store };
+}
+
+test('validateImageFile rejects invalid type and oversized files', () => {
+    const { app } = loadAppWithMocks(async () => ({}));
+    assert.equal(app.validateImageFile(null).errorKey, 'noImage');
+    assert.equal(app.validateImageFile({ type: 'application/pdf', size: 100 }).errorKey, 'invalidFileType');
+    assert.equal(app.validateImageFile({ type: 'image/png', size: 20 * 1024 * 1024 }).errorKey, 'fileTooLarge');
+    assert.equal(app.validateImageFile({ type: 'image/png', size: 1024 }).valid, true);
+});
+
+test('image selection, remove image restores uploadButtons, and same image can be re-selected', () => {
+    const { app, elements } = loadAppWithMocks(async () => ({}));
+    const file = { type: 'image/png', size: 512 };
+    app.handleFileSelect(file);
+
+    assert.equal(elements.get('previewArea').style.display, 'flex');
+    assert.equal(elements.get('uploadButtons').style.display, 'none');
+
+    elements.get('imageInput').value = 'C:\\fakepath\\bug.png';
+    app.resetSelectionState();
+
+    assert.equal(elements.get('imageInput').value, '');
+    assert.equal(elements.get('previewArea').style.display, 'none');
+    assert.equal(elements.get('uploadButtons').style.display, 'flex');
+    assert.equal(elements.get('results').style.display, 'none');
+
+    // Re-selecting same file works
+    app.handleFileSelect(file);
+    assert.equal(elements.get('previewArea').style.display, 'flex');
+});
+
+test('failed API request shows inline error without fabricating prediction, and retry succeeds', async () => {
+    let calls = 0;
+    const { app, elements } = loadAppWithMocks(async () => {
+        calls += 1;
+        if (calls === 1) {
+            return { ok: false, json: async () => ({ success: false, message: 'Backend down' }) };
+        }
+        return {
+            ok: true,
+            json: async () => ({
+                success: true,
+                is_insect: true,
+                name: 'Ladybug',
+                scientific: 'Coccinellidae',
+                family: 'Coccinellidae',
+                habitat: 'Gardens',
+                harmful: 'No - Beneficial',
+                prevention: 'Plant flowers',
+                recommendation: 'Protect',
+                description: 'Beneficial beetle',
+                confidence: 0.92,
+                top_predictions: [{ class: 'Ladybug', confidence: 0.92 }],
+                translations: {
+                    en: { name: 'Ladybug', scientific: 'Coccinellidae', harmful: 'No - Beneficial' },
+                    hi: { name: 'लेडीबग', scientific: 'Coccinellidae', harmful: 'नहीं - लाभकारी' }
+                }
+            })
+        };
+    });
+
+    app.handleFileSelect({ type: 'image/png', size: 512 });
+    await app.analyzeInsect();
+
+    // Error shown, results NOT shown, no fake random insect
+    assert.equal(elements.get('inlineErrorBanner').style.display, 'flex');
+    assert.equal(elements.get('results').style.display, 'none');
+
+    // Retry succeeds
+    await app.analyzeInsect();
+    assert.equal(elements.get('inlineErrorBanner').style.display, 'none');
+    assert.equal(elements.get('results').style.display, 'block');
+    assert.match(elements.get('insectName').textContent, /Ladybug/);
+
+    // Language switch preserves prediction in Hindi
+    app.switchLanguage('hi');
+    assert.match(elements.get('insectName').textContent, /लेडीबग/);
+});
+
+test('selecting a new image clears stale prediction', async () => {
+    const { app, elements } = loadAppWithMocks(async () => ({
+        ok: true,
+        json: async () => ({ success: true, name: 'Aphid', scientific: 'Aphidoidea' })
+    }));
+    app.handleFileSelect({ type: 'image/png', size: 512 });
+    await app.analyzeInsect();
+    assert.equal(elements.get('results').style.display, 'block');
+
+    app.handleFileSelect({ type: 'image/jpeg', size: 600 });
+    assert.equal(elements.get('results').style.display, 'none');
+    assert.equal(app.getState().lastPredictionResult, null);
+});
+
+test('IndexedDB history add, list, and delete work', async () => {
+    const { app, store } = loadAppWithMocks(async () => ({}));
+    const id = await app.HistoryStore.add({ timestamp: Date.now(), thumbnail: 'data:...', result: { name: 'Bee' } });
+    let items = await app.HistoryStore.getAll();
+    assert.equal(items.length, 1);
+    await app.HistoryStore.remove(id);
+    items = await app.HistoryStore.getAll();
+    assert.equal(items.length, 0);
+    assert.equal(store.length, 0);
+});
+
+test('system status banner clearly communicates missing Gemini key and binary model', async () => {
+    const { app, elements } = loadAppWithMocks(async () => ({
+        ok: true,
+        json: async () => ({ multiclass_ready: false, gemini_configured: false })
+    }));
+    await app.checkBackendHealth();
+    const banner = elements.get('systemStatusBanner');
+    assert.equal(banner.style.display, 'block');
+    assert.equal(banner.className, 'system-status-banner warn');
+    assert.match(banner.textContent, /GEMINI_API_KEY/);
+
+    app.switchLanguage('hi');
+    assert.match(banner.textContent, /GEMINI_API_KEY/);
+    assert.match(banner.textContent, /बाइनरी/);
+});
+
+test('regression: upload-card::before has pointer-events: none and crop/plantPart are sent to /analyze', async () => {
+    const __dirname = path.dirname(fileURLToPath(import.meta.url));
+    const css = fs.readFileSync(path.join(__dirname, '..', 'styles.css'), 'utf8');
+    const beforeMatch = css.match(/\.upload-card::before\s*\{[\s\S]*?\}/);
+    assert.ok(beforeMatch, '.upload-card::before rule should exist');
+    assert.match(beforeMatch[0], /pointer-events:\s*none\s*;/);
+
+    let capturedBody = null;
+    const { app, elements } = loadAppWithMocks(async (_url, opts) => {
+        capturedBody = JSON.parse(opts.body);
+        return { ok: true, json: async () => ({ success: true, name: 'Aphid' }) };
+    });
+
+    elements.get('cropSelect').value = 'Wheat';
+    elements.get('plantPartSelect').value = 'Leaves';
+    app.handleFileSelect({ type: 'image/png', size: 512 });
+    await app.analyzeInsect();
+
+    assert.equal(capturedBody.crop, 'Wheat');
+    assert.equal(capturedBody.plant_part, 'Leaves');
+});
