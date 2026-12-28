@@ -8,7 +8,7 @@ import threading
 import time
 from typing import Any, Deque, Dict, Optional, Tuple
 
-from flask import Flask, jsonify, request
+from flask import Flask, jsonify, request, send_from_directory
 from flask_cors import CORS
 from PIL import Image
 from werkzeug.exceptions import RequestEntityTooLarge
@@ -23,6 +23,7 @@ from ml_pipeline import (
     predict_multiclass,
     validate_and_load_image,
 )
+from storage import PersistentStore, StorageError
 
 logging.basicConfig(
     level=os.environ.get("LOG_LEVEL", "INFO").upper(),
@@ -152,16 +153,21 @@ def _extract_image_and_options() -> Tuple[Image.Image, str, Dict[str, Any]]:
     return image, opts["lang"], opts
 
 
-def _image_to_jpeg_base64(image: Image.Image, max_dim: int = 1024) -> str:
-    """Encode a validated PIL RGB image to base64 JPEG for backend Gemini requests."""
-    import base64
-
+def _image_to_jpeg_bytes(image: Image.Image, max_dim: int = 1024) -> bytes:
+    """Encode a validated PIL RGB image to JPEG bytes for persistent storage and Gemini requests."""
     img = image.copy()
     if img.width > max_dim or img.height > max_dim:
         img.thumbnail((max_dim, max_dim), Image.Resampling.BILINEAR)
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=85)
-    return base64.b64encode(buf.getvalue()).decode("ascii")
+    return buf.getvalue()
+
+
+def _image_to_jpeg_base64(image: Image.Image, max_dim: int = 1024) -> str:
+    """Encode a validated PIL RGB image to base64 JPEG for backend Gemini requests."""
+    import base64
+
+    return base64.b64encode(_image_to_jpeg_bytes(image, max_dim=max_dim)).decode("ascii")
 
 
 def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
@@ -200,6 +206,11 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
         "capabilities": capabilities,
         "load_error": load_error,
     }
+    store = PersistentStore(
+        data_dir=app.config.get("DATA_DIR"),
+        db_path=app.config.get("DB_PATH"),
+    )
+    app.extensions["store"] = store
 
     @app.before_request
     def _enforce_rate_limit():
@@ -458,15 +469,31 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
                 ), 200
 
             # Local model is missing or binary-only; use server-side Gemini Vision API
-            b64 = _image_to_jpeg_base64(image)
+            jpeg_bytes = _image_to_jpeg_bytes(image)
+            import base64 as _b64
+
             gemini_res = identify_with_gemini(
-                b64,
+                _b64.b64encode(jpeg_bytes).decode("ascii"),
                 lang=lang,
                 crop=opts.get("crop"),
                 plant_part=opts.get("plant_part"),
             )
             gemini_res["local_model_note"] = caps.get("mismatch_reason") or state.get("load_error")
-            return jsonify({"success": True, **gemini_res}), 200
+            response_payload = {"success": True, **gemini_res}
+            try:
+                saved = store.save_identification(
+                    result=response_payload,
+                    image_bytes=jpeg_bytes,
+                    image_format="JPEG",
+                    crop=opts.get("crop"),
+                    plant_part=opts.get("plant_part"),
+                    lang=lang,
+                )
+                response_payload["record_id"] = saved["id"]
+                response_payload["image_url"] = saved["image_url"]
+            except StorageError as exc:
+                logger.warning("Could not persist /analyze record: %s", exc)
+            return jsonify(response_payload), 200
         except RequestEntityTooLarge:
             raise
         except ImageValidationError as exc:
@@ -476,6 +503,109 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
         except Exception:
             logger.exception("Unhandled error in /analyze")
             return jsonify({"error": "Analysis failed", "message": "Internal server error."}), 500
+
+    @app.route("/api/preferences", methods=["GET", "PUT"])
+    def api_preferences():
+        try:
+            if request.method == "GET":
+                return jsonify({"success": True, "preferences": store.get_preferences()}), 200
+            body = request.get_json(silent=True)
+            if not isinstance(body, dict):
+                return jsonify({"error": "Invalid request", "message": "JSON object required."}), 400
+            updated = store.update_preferences(body)
+            return jsonify({"success": True, "preferences": updated}), 200
+        except StorageError as exc:
+            return jsonify({"error": "Storage error", "message": str(exc)}), 500
+
+    @app.route("/api/identifications", methods=["GET", "DELETE"])
+    def api_identifications():
+        try:
+            if request.method == "GET":
+                return jsonify({"success": True, "identifications": store.list_identifications()}), 200
+            deleted = store.clear_identifications()
+            return jsonify({"success": True, "deleted_count": deleted}), 200
+        except StorageError as exc:
+            return jsonify({"error": "Storage error", "message": str(exc)}), 500
+
+    @app.route("/api/identifications/<int:record_id>", methods=["GET", "DELETE"])
+    def api_identification_item(record_id: int):
+        try:
+            if request.method == "GET":
+                item = store.get_identification(record_id)
+                if not item:
+                    return jsonify({"error": "Not found", "message": "Identification record not found."}), 404
+                return jsonify({"success": True, "identification": item}), 200
+            removed = store.delete_identification(record_id)
+            if not removed:
+                return jsonify({"error": "Not found", "message": "Identification record not found."}), 404
+            return jsonify({"success": True}), 200
+        except StorageError as exc:
+            return jsonify({"error": "Storage error", "message": str(exc)}), 500
+
+    @app.route("/api/identifications/sync", methods=["POST"])
+    def api_identifications_sync():
+        """Safely migrate existing browser IndexedDB records into SQLite without duplicates."""
+        try:
+            body = request.get_json(silent=True)
+            records = body.get("records") if isinstance(body, dict) else None
+            if not isinstance(records, list):
+                return jsonify({"error": "Invalid request", "message": "'records' list required."}), 400
+            synced = []
+            for item in records:
+                if not isinstance(item, dict) or not isinstance(item.get("result"), dict):
+                    continue
+                img_bytes = None
+                thumb = item.get("thumbnail")
+                if isinstance(thumb, str) and thumb.startswith("data:image/"):
+                    try:
+                        img_bytes = decode_base64_image(thumb)
+                    except ImageValidationError:
+                        img_bytes = None
+                uid = str(item.get("client_uid") or f"idb:{item.get('id', '')}:{item.get('timestamp', 0)}")
+                saved = store.save_identification(
+                    result=item["result"],
+                    image_bytes=img_bytes,
+                    image_format="JPEG",
+                    crop=item.get("crop", ""),
+                    plant_part=item.get("plant_part", ""),
+                    lang=item.get("lang", "en"),
+                    created_at_ms=item.get("timestamp"),
+                    client_uid=uid,
+                )
+                synced.append(saved)
+            return jsonify({"success": True, "synced_count": len(synced), "identifications": store.list_identifications()}), 200
+        except StorageError as exc:
+            return jsonify({"error": "Storage error", "message": str(exc)}), 500
+
+    @app.route("/api/uploads/<path:filename>", methods=["GET"])
+    def api_uploads(filename: str):
+        return send_from_directory(str(store.uploads_dir), filename)
+
+    @app.route("/api/data/export", methods=["GET"])
+    def api_data_export():
+        try:
+            return jsonify({"success": True, **store.export_all()}), 200
+        except StorageError as exc:
+            return jsonify({"error": "Storage error", "message": str(exc)}), 500
+
+    @app.route("/api/data/import", methods=["POST"])
+    def api_data_import():
+        try:
+            body = request.get_json(silent=True)
+            if not isinstance(body, dict):
+                return jsonify({"error": "Invalid request", "message": "JSON backup bundle required."}), 400
+            summary = store.import_bundle(body)
+            return jsonify({"success": True, **summary, "preferences": store.get_preferences()}), 200
+        except StorageError as exc:
+            return jsonify({"error": "Storage error", "message": str(exc)}), 500
+
+    @app.route("/api/data/backup", methods=["POST"])
+    def api_data_backup():
+        try:
+            backup_path = store.create_backup(prefix="manual")
+            return jsonify({"success": True, "backup_filename": os.path.basename(backup_path)}), 200
+        except StorageError as exc:
+            return jsonify({"error": "Storage error", "message": str(exc)}), 500
 
     return app
 
