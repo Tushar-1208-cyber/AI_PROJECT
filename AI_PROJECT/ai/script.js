@@ -1036,24 +1036,29 @@
         if (exportBtn) {
             exportBtn.addEventListener('click', async () => {
                 const cfg = getConfig();
+                const dateStamp = new Date().toISOString().slice(0, 10);
                 try {
-                    let bundle = null;
+                    let downloadBlob = null;
+                    let filename = `agripest-data-${dateStamp}.zip`;
                     if (cfg.DATA_EXPORT_URL && typeof fetch === 'function') {
-                        const resp = await fetch(cfg.DATA_EXPORT_URL);
-                        if (resp.ok) bundle = await resp.json();
+                        const resp = await fetch(`${cfg.DATA_EXPORT_URL}?format=zip`);
+                        if (resp.ok) {
+                            downloadBlob = await resp.blob();
+                        }
                     }
-                    if (!bundle) {
-                        bundle = {
+                    if (!downloadBlob) {
+                        const bundle = {
                             exported_at: new Date().toISOString(),
                             preferences: loadLocalPreferences(),
                             identifications: await HistoryStore.getAll()
                         };
+                        downloadBlob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+                        filename = `agripest-data-${dateStamp}.json`;
                     }
-                    const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
-                    const url = URL.createObjectURL(blob);
+                    const url = URL.createObjectURL(downloadBlob);
                     const a = document.createElement('a');
                     a.href = url;
-                    a.download = `agripest-data-${new Date().toISOString().slice(0, 10)}.json`;
+                    a.download = filename;
                     document.body.appendChild(a);
                     a.click();
                     document.body.removeChild(a);
@@ -1073,15 +1078,22 @@
                 const file = e.target.files && e.target.files[0];
                 if (!file) return;
                 try {
-                    const text = await file.text();
-                    const parsed = JSON.parse(text);
                     const cfg = getConfig();
                     if (cfg.DATA_IMPORT_URL && typeof fetch === 'function') {
-                        const resp = await fetch(cfg.DATA_IMPORT_URL, {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify(parsed)
-                        });
+                        let resp;
+                        if (file.name && file.name.toLowerCase().endsWith('.zip')) {
+                            const form = new FormData();
+                            form.append('file', file);
+                            resp = await fetch(cfg.DATA_IMPORT_URL, { method: 'POST', body: form });
+                        } else {
+                            const text = await file.text();
+                            const parsed = JSON.parse(text);
+                            resp = await fetch(cfg.DATA_IMPORT_URL, {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify(parsed)
+                            });
+                        }
                         if (!resp.ok) throw new Error('Import failed');
                     }
                     await loadAndApplyPreferences();
