@@ -375,3 +375,95 @@ def test_persistent_storage_survives_restart_view_delete_export_import_backup(tm
     assert sync_res.status_code == 200
     assert sync_res.get_json()["synced_count"] == 1
     assert len(c2.get("/api/identifications").get_json()["identifications"]) == 3
+
+
+def test_zip_export_import_restores_images_and_tempdir_cleans_without_winerror32(tmp_path):
+    import hashlib
+    import tempfile
+    from storage import PersistentStore
+
+    app = create_app({"TESTING": True, "SKIP_MODEL_LOAD": True, "DATA_DIR": str(tmp_path)})
+    client = app.test_client()
+
+    # 1. Create record with actual uploaded image
+    img_data_url = _make_base64_image("PNG")
+    sync_res = client.post(
+        "/api/identifications/sync",
+        json={
+            "records": [
+                {
+                    "client_uid": "zip-rec-1",
+                    "timestamp": 1735390000000,
+                    "crop": "Cotton",
+                    "plant_part": "Leaves",
+                    "thumbnail": img_data_url,
+                    "result": {"name": "Aphid", "scientific": "Aphidoidea"},
+                }
+            ]
+        },
+    )
+    assert sync_res.status_code == 200
+    rec = sync_res.get_json()["identifications"][0]
+    orig_fname = rec["image_filename"]
+    orig_sha = rec["image_sha256"]
+    orig_url = rec["image_url"]
+    assert orig_fname and orig_sha and orig_url
+
+    # 2. Export complete ZIP dataset
+    zip_res = client.get("/api/data/export?format=zip")
+    assert zip_res.status_code == 200
+    assert zip_res.mimetype == "application/zip"
+    zip_bytes = zip_res.data
+
+    # 3. Delete record AND delete its associated image from uploads/
+    assert client.delete(f"/api/identifications/{rec['id']}").status_code == 200
+    img_disk_path = tmp_path / "uploads" / orig_fname
+    assert img_disk_path.is_file()
+    img_disk_path.unlink()
+    assert not img_disk_path.exists()
+
+    # 4. Import the exported ZIP dataset
+    imp_res = client.post(
+        "/api/data/import",
+        data={"file": (io.BytesIO(zip_bytes), "agripest-backup.zip")},
+        content_type="multipart/form-data",
+    )
+    assert imp_res.status_code == 200
+    assert imp_res.get_json()["restored_images"] == 1
+
+    # 5 & 6. Verify restored record has valid image_filename, image_url, and matching SHA-256 bytes
+    restored_list = client.get("/api/identifications").get_json()["identifications"]
+    assert len(restored_list) == 1
+    restored = restored_list[0]
+    assert restored["image_filename"] == orig_fname
+    assert restored["image_url"] == orig_url
+    fetched_img = client.get(restored["image_url"])
+    assert fetched_img.status_code == 200
+    assert hashlib.sha256(fetched_img.data).hexdigest() == orig_sha
+
+    # 7. Duplicate ZIP import does not create duplicate records or duplicate image files
+    imp_res2 = client.post(
+        "/api/data/import",
+        data={"file": (io.BytesIO(zip_bytes), "agripest-backup.zip")},
+        content_type="multipart/form-data",
+    )
+    assert imp_res2.status_code == 200
+    assert len(client.get("/api/identifications").get_json()["identifications"]) == 1
+    assert len(list((tmp_path / "uploads").iterdir())) == 1
+
+    # 8. Legacy JSON export bundle remains importable
+    legacy_res = client.post(
+        "/api/data/import",
+        json={"identifications": [{"timestamp": 1735390005000, "result": {"name": "Bee"}}]},
+    )
+    assert legacy_res.status_code == 200
+    assert len(client.get("/api/identifications").get_json()["identifications"]) == 2
+
+    # 9. Backup, restore, and migration inside TemporaryDirectory clean up with ZERO WinError 32
+    bak_path = client.post("/api/data/backup").get_json()["backup_filename"]
+    full_bak = str(tmp_path / "backups" / bak_path)
+    with tempfile.TemporaryDirectory() as td:
+        s = PersistentStore(data_dir=td)
+        s.restore_backup(full_bak)
+        s._run_migrations()
+        assert len(s.list_identifications()) == 2
