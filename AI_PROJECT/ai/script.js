@@ -1,1088 +1,818 @@
-// Language Management
-let currentLang = 'en';
+// AgriPest Frontend Application Logic
+// Handles language switching, image upload/camera capture, backend API calls,
+// confidence dashboard, Grad-CAM display, and IndexedDB prediction history.
 
-// Language data
-const languageData = {
-    en: {
-        title: 'AgriPest - AI-Powered Pest Detection for Farmers',
-        home: 'Home',
-        identify: 'Identify',
-        gallery: 'Gallery',
-        about: 'About',
-        startIdentifying: 'Start Identifying →',
-        learnMore: 'Learn More',
-        openCamera: 'Open Camera',
-        uploadPhoto: 'Upload Photo',
-        analyze: 'Analyze Insect',
-        remove: 'Remove',
-        analyzing: 'Analyzing...',
-        resultsTitle: 'Identification Results',
-        commonName: 'Common Name',
-        scientificName: 'Scientific Name',
-        family: 'Family:',
-        habitat: 'Habitat:',
-        harmful: 'Harmful:',
-        recommendation: 'Recommendation:',
-        description: 'Description',
-        noDescription: 'No description available.'
-    },
-    hi: {
-        title: 'AgriPest - किसानों के लिए AI-संचालित कीट पहचान',
-        home: 'होम',
-        identify: 'पहचानें',
-        gallery: 'गैलरी',
-        about: 'के बारे में',
-        startIdentifying: 'पहचान शुरू करें →',
-        learnMore: 'और जानें',
-        openCamera: 'कैमरा खोलें',
-        uploadPhoto: 'फोटो अपलोड करें',
-        analyze: 'कीट का विश्लेषण करें',
-        remove: 'हटाएं',
-        analyzing: 'विश्लेषण कर रहे हैं...',
-        resultsTitle: 'पहचान परिणाम',
-        commonName: 'सामान्य नाम',
-        scientificName: 'वैज्ञानिक नाम',
-        family: 'परिवार:',
-        habitat: 'आवास:',
-        harmful: 'हानिकारक:',
-        recommendation: 'सुझाव:',
-        description: 'विवरण',
-        noDescription: 'कोई विवरण उपलब्ध नहीं है।'
-    }
-};
+(function (globalScope) {
+    'use strict';
 
-// Sample insect data for demonstration
-const sampleInsects = {
-    aphid: {
+    let currentLang = 'en';
+    let lastPredictionResult = null;
+    let lastAnalyzedImageSrc = '';
+    let lastHealthStatus = null;
+    let activeAnalysisController = null;
+    let listenersBound = false;
+
+    const UI_STRINGS = {
         en: {
-            name: 'Aphid',
-            scientific: 'Aphidoidea',
-            family: 'Aphididae',
-            habitat: 'Crops, gardens, and plants',
-            harmful: 'Yes - Harmful',
-            recommendation: 'Use insecticidal soap or neem oil',
-            description: 'Aphids are small sap-sucking insects that can cause significant damage to crops. They reproduce quickly and can spread plant viruses.'
+            title: 'AgriPest - AI-Powered Pest Detection for Farmers',
+            analyzing: 'Analyzing...',
+            analyze: 'Analyze Insect',
+            invalidFileType: 'Unsupported file format. Please select a JPEG, PNG, WEBP, BMP, or GIF image.',
+            fileTooLarge: 'Image is too large. Maximum allowed size is 10 MB.',
+            fileReadError: 'Could not read the selected image file. Please try another file.',
+            noImage: 'Please upload or capture an image first.',
+            cameraFallbackError: 'Camera access failed. Please upload an image file instead.',
+            cameraCaptureError: 'Failed to capture photo from camera. Please try again.',
+            analysisFailed: 'Identification failed. Please check that the backend server is running and try again.',
+            unknownStatus: 'Unknown / Uncertain',
+            confidenceSuffix: 'confidence',
+            gradcamUnavailable: 'Grad-CAM heatmap is available only when a verified multiclass CNN model is active.',
+            viewRecord: 'View',
+            deleteRecord: 'Delete',
+            historyError: 'Could not access local browser history storage.',
+            confirmClearHistory: 'Clear all saved identification history?',
+            statusOffline: 'Backend server is not reachable. Start the backend (app.py or start.ps1) to enable identification.',
+            statusSetupNeeded: 'Local model is binary-only (10-class model not yet trained) and GEMINI_API_KEY is not set in .env. UI, Crop selection, History, and Language toggle work; add GEMINI_API_KEY to .env for live identification.',
+            statusGeminiReady: 'Connected (Gemini Vision Mode): Live identification is ready. Note: Local model is binary-only, so confidence bars and Grad-CAM are disabled.',
+            statusFullReady: 'Connected: Verified 10-class local model and full dashboard are ready.'
         },
         hi: {
-            name: 'एफिड',
-            scientific: 'Aphidoidea',
-            family: 'एफिडिडे',
-            habitat: 'फसलें, बगीचे और पौधे',
-            harmful: 'हाँ - हानिकारक',
-            recommendation: 'कीटनाशक साबुन या नीम का तेल उपयोग करें',
-            description: 'एफिड छोटे रस-चूसने वाले कीट हैं जो फसलों को महत्वपूर्ण नुकसान पहुंचा सकते हैं। वे तेजी से प्रजनन करते हैं और पौधों के वायरस फैला सकते हैं।'
+            title: 'AgriPest - किसानों के लिए AI-संचालित कीट पहचान',
+            analyzing: 'विश्लेषण कर रहे हैं...',
+            analyze: 'कीट का विश्लेषण करें',
+            invalidFileType: 'असमर्थित फ़ाइल प्रारूप। कृपया JPEG, PNG, WEBP, BMP, या GIF छवि चुनें।',
+            fileTooLarge: 'छवि बहुत बड़ी है। अधिकतम अनुमत आकार 10 MB है।',
+            fileReadError: 'चयनित छवि फ़ाइल पढ़ने में समस्या हुई। कृपया दूसरी फ़ाइल चुनें।',
+            noImage: 'कृपया पहले एक छवि अपलोड या कैप्चर करें।',
+            cameraFallbackError: 'कैमरा उपलब्ध नहीं है। कृपया फ़ाइल अपलोड का उपयोग करें।',
+            cameraCaptureError: 'कैमरे से फोटो लेने में त्रुटि हुई। कृपया पुनः प्रयास करें।',
+            analysisFailed: 'पहचान विफल रही। कृपया जांचें कि बैकएंड सर्वर चल रहा है और पुनः प्रयास करें।',
+            unknownStatus: 'अज्ञात / अनिश्चित',
+            confidenceSuffix: 'विश्वास',
+            gradcamUnavailable: 'Grad-CAM हीटमैप केवल सत्यापित मल्टीक्लास CNN मॉडल सक्रिय होने पर उपलब्ध है।',
+            viewRecord: 'देखें',
+            deleteRecord: 'हटाएं',
+            historyError: 'ब्राउज़र इतिहास संग्रह तक पहुंचने में समस्या हुई।',
+            confirmClearHistory: 'क्या आप सभी सहेजे गए पहचान रिकॉर्ड साफ़ करना चाहते हैं?',
+            statusOffline: 'बैकएंड सर्वर उपलब्ध नहीं है। पहचान शुरू करने के लिए बैकएंड (app.py या start.ps1) चलाएं।',
+            statusSetupNeeded: 'लोकल मॉडल केवल बाइनरी है (10-वर्ग मॉडल उपलब्ध नहीं) और .env में GEMINI_API_KEY सेट नहीं है। UI, फसल चयन, इतिहास और भाषा स्विच काम करते हैं; लाइव पहचान के लिए .env में GEMINI_API_KEY जोड़ें।',
+            statusGeminiReady: 'कनेक्टेड (Gemini Vision मोड): लाइव पहचान तैयार है। नोट: लोकल मॉडल बाइनरी होने के कारण कॉन्फिडेंस बार और Grad-CAM बंद हैं।',
+            statusFullReady: 'कनेक्टेड: सत्यापित 10-वर्ग लोकल मॉडल और पूरा डैशबोर्ड तैयार है।'
         }
-    },
-    ladybug: {
-        en: {
-            name: 'Ladybug',
-            scientific: 'Coccinellidae',
-            family: 'Coccinellidae',
-            habitat: 'Gardens and agricultural fields',
-            harmful: 'No - Beneficial',
-            recommendation: 'Keep - Helps control aphids',
-            description: 'Ladybugs are beneficial insects that prey on aphids and other harmful pests. They are natural pest controllers and should be protected.'
+    };
+
+    function getConfig() {
+        return (typeof window !== 'undefined' && window.AGRIPEST_CONFIG) || {
+            ANALYZE_URL: 'http://localhost:5000/analyze',
+            MAX_FILE_SIZE_BYTES: 10 * 1024 * 1024,
+            ALLOWED_MIME_TYPES: ['image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif']
+        };
+    }
+
+    function t(key) {
+        return (UI_STRINGS[currentLang] && UI_STRINGS[currentLang][key]) || UI_STRINGS.en[key] || key;
+    }
+
+    function validateImageFile(file, cfg = getConfig()) {
+        if (!file) {
+            return { valid: false, errorKey: 'noImage' };
+        }
+        const allowed = cfg.ALLOWED_MIME_TYPES || ['image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif'];
+        if (!file.type || !allowed.includes(file.type.toLowerCase())) {
+            return { valid: false, errorKey: 'invalidFileType' };
+        }
+        const maxBytes = cfg.MAX_FILE_SIZE_BYTES || 10 * 1024 * 1024;
+        if (typeof file.size === 'number' && file.size > maxBytes) {
+            return { valid: false, errorKey: 'fileTooLarge' };
+        }
+        return { valid: true, errorKey: null };
+    }
+
+    // IndexedDB Prediction History Wrapper
+    const HistoryStore = {
+        DB_NAME: 'AgriPestDB',
+        STORE_NAME: 'predictions',
+        DB_VERSION: 1,
+
+        open() {
+            return new Promise((resolve, reject) => {
+                if (typeof indexedDB === 'undefined') {
+                    reject(new Error('IndexedDB unavailable'));
+                    return;
+                }
+                const req = indexedDB.open(this.DB_NAME, this.DB_VERSION);
+                req.onupgradeneeded = (e) => {
+                    const db = e.target.result;
+                    if (!db.objectStoreNames.contains(this.STORE_NAME)) {
+                        const store = db.createObjectStore(this.STORE_NAME, { keyPath: 'id', autoIncrement: true });
+                        store.createIndex('timestamp', 'timestamp', { unique: false });
+                    }
+                };
+                req.onsuccess = () => resolve(req.result);
+                req.onerror = () => reject(req.error || new Error('Failed to open IndexedDB'));
+            });
         },
-        hi: {
-            name: 'लेडीबग',
-            scientific: 'Coccinellidae',
-            family: 'कोक्सिनेलिडे',
-            habitat: 'बगीचे और कृषि क्षेत्र',
-            harmful: 'नहीं - लाभकारी',
-            recommendation: 'रखें - एफिड को नियंत्रित करने में मदद करता है',
-            description: 'लेडीबग लाभकारी कीट हैं जो एफिड और अन्य हानिकारक कीटों पर शिकार करते हैं। वे प्राकृतिक कीट नियंत्रक हैं और उनकी सुरक्षा की जानी चाहिए।'
-        }
-    },
-    caterpillar: {
-        en: {
-            name: 'Caterpillar',
-            scientific: 'Lepidoptera larvae',
-            family: 'Various',
-            habitat: 'Plants and crops',
-            harmful: 'Yes - Harmful',
-            recommendation: 'Remove manually or use Bt (Bacillus thuringiensis)',
-            description: 'Caterpillars are the larval stage of butterflies and moths. Many species feed on plant leaves and can cause significant crop damage.'
+
+        async add(record) {
+            const db = await this.open();
+            return new Promise((resolve, reject) => {
+                const tx = db.transaction(this.STORE_NAME, 'readwrite');
+                tx.oncomplete = () => db.close && db.close();
+                const store = tx.objectStore(this.STORE_NAME);
+                const req = store.add(record);
+                req.onsuccess = () => resolve(req.result);
+                req.onerror = () => reject(req.error || new Error('Failed to save record'));
+            });
         },
-        hi: {
-            name: 'कैटरपिलर',
-            scientific: 'लेपिडोप्टेरा लार्वा',
-            family: 'विविध',
-            habitat: 'पौधे और फसलें',
-            harmful: 'हाँ - हानिकारक',
-            recommendation: 'मैन्युअल रूप से हटाएं या Bt (Bacillus thuringiensis) उपयोग करें',
-            description: 'कैटरपिलर तितलियों और पतंगों का लार्वा चरण है। कई प्रजातियां पौधे की पत्तियों पर भोजन करती हैं और महत्वपूर्ण फसल नुकसान पहुंचा सकती हैं।'
+
+        async getAll() {
+            const db = await this.open();
+            return new Promise((resolve, reject) => {
+                const tx = db.transaction(this.STORE_NAME, 'readonly');
+                tx.oncomplete = () => db.close && db.close();
+                const store = tx.objectStore(this.STORE_NAME);
+                const req = store.getAll();
+                req.onsuccess = () => {
+                    const items = (req.result || []).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+                    resolve(items);
+                };
+                req.onerror = () => reject(req.error || new Error('Failed to read records'));
+            });
+        },
+
+        async remove(id) {
+            const db = await this.open();
+            return new Promise((resolve, reject) => {
+                const tx = db.transaction(this.STORE_NAME, 'readwrite');
+                tx.oncomplete = () => db.close && db.close();
+                const req = tx.objectStore(this.STORE_NAME).delete(id);
+                req.onsuccess = () => resolve();
+                req.onerror = () => reject(req.error || new Error('Failed to delete record'));
+            });
+        },
+
+        async clear() {
+            const db = await this.open();
+            return new Promise((resolve, reject) => {
+                const tx = db.transaction(this.STORE_NAME, 'readwrite');
+                tx.oncomplete = () => db.close && db.close();
+                const req = tx.objectStore(this.STORE_NAME).clear();
+                req.onsuccess = () => resolve();
+                req.onerror = () => reject(req.error || new Error('Failed to clear records'));
+            });
         }
-    }
-};
+    };
 
-// Initialize on page load
-document.addEventListener('DOMContentLoaded', () => {
-    initializeLanguage();
-    setupEventListeners();
-    setupSmoothScroll();
-});
+    function switchLanguage(lang) {
+        currentLang = lang === 'hi' ? 'hi' : 'en';
 
-// Language switching function
-function switchLanguage(lang) {
-    currentLang = lang;
-    
-    // Update active button
-    document.querySelectorAll('.lang-btn').forEach(btn => {
-        if (btn.dataset.lang === lang) {
-            btn.classList.add('active');
-        } else {
-            btn.classList.remove('active');
-        }
-    });
-    
-    // Update all elements with data-en and data-hi attributes
-    document.querySelectorAll('[data-en][data-hi]').forEach(element => {
-        if (lang === 'hi') {
-            element.textContent = element.getAttribute('data-hi');
-        } else {
-            element.textContent = element.getAttribute('data-en');
-        }
-    });
-    
-    // Update title
-    document.title = languageData[lang].title;
-    
-    // Update result section if visible
-    updateResultsLanguage();
-}
+        document.querySelectorAll('.lang-btn').forEach((btn) => {
+            btn.classList.toggle('active', btn.dataset.lang === currentLang);
+        });
 
-// Initialize language
-function initializeLanguage() {
-    switchLanguage('en'); // English is active by default
-}
-
-// Update results section language
-function updateResultsLanguage() {
-    const resultsSection = document.getElementById('results');
-    if (resultsSection && resultsSection.style.display !== 'none') {
-        // Update labels
-        const labels = resultsSection.querySelectorAll('.label');
-        labels.forEach(label => {
-            const key = label.textContent.replace(':', '').toLowerCase();
-            if (languageData[currentLang][key]) {
-                label.textContent = languageData[currentLang][key];
+        document.querySelectorAll('[data-en][data-hi]').forEach((el) => {
+            const text = el.getAttribute(currentLang === 'hi' ? 'data-hi' : 'data-en');
+            if (text !== null) {
+                el.textContent = text;
             }
         });
-    }
-}
 
-// Setup event listeners
-function setupEventListeners() {
-    // Language switcher buttons
-    document.querySelectorAll('.lang-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-            switchLanguage(btn.dataset.lang);
-        });
-    });
-    
-    // Start Identifying buttons
-    document.querySelectorAll('.start-btn, .hero-cta').forEach(btn => {
-        btn.addEventListener('click', () => {
-            document.getElementById('identify').scrollIntoView({ behavior: 'smooth' });
-        });
-    });
-    
-    // Learn More button
-    const learnMoreBtn = document.querySelector('.btn-secondary');
-    if (learnMoreBtn && learnMoreBtn.textContent.includes('Learn More')) {
-        learnMoreBtn.addEventListener('click', () => {
-            document.querySelector('.problem-section').scrollIntoView({ behavior: 'smooth' });
-        });
-    }
-    
-    // Camera button
-    const cameraBtn = document.getElementById('cameraBtn');
-    if (cameraBtn) {
-        cameraBtn.addEventListener('click', () => {
-            openCamera();
-        });
-    }
-    
-    // Upload photo button
-    const uploadPhotoBtn = document.getElementById('uploadPhotoBtn');
-    const imageInput = document.getElementById('imageInput');
-    
-    if (uploadPhotoBtn) {
-        uploadPhotoBtn.addEventListener('click', () => {
-            imageInput.click();
-        });
-    }
-    
-    // File input change
-    if (imageInput) {
-        imageInput.addEventListener('change', (e) => {
-            handleFileSelect(e.target.files[0]);
-        });
-    }
-    
-    // Drag and drop
-    const uploadCard = document.querySelector('.upload-card');
-    if (uploadCard) {
-        uploadCard.addEventListener('dragover', (e) => {
-            e.preventDefault();
-            uploadCard.style.borderColor = '#50C878';
-            uploadCard.style.background = '#F0FDF4';
-        });
-        
-        uploadCard.addEventListener('dragleave', () => {
-            uploadCard.style.borderColor = '#E0E0E0';
-            uploadCard.style.background = '#FFFFFF';
-        });
-        
-        uploadCard.addEventListener('drop', (e) => {
-            e.preventDefault();
-            uploadCard.style.borderColor = '#E0E0E0';
-            uploadCard.style.background = '#FFFFFF';
-            const file = e.dataTransfer.files[0];
-            if (file && file.type.startsWith('image/')) {
-                handleFileSelect(file);
-            }
-        });
-    }
-    
-    // Analyze button
-    const analyzeBtn = document.querySelector('.analyze-btn');
-    if (analyzeBtn) {
-        analyzeBtn.addEventListener('click', () => {
-            analyzeInsect();
-        });
-    }
-    
-    // Remove button
-    const removeBtn = document.querySelector('.remove-btn');
-    if (removeBtn) {
-        removeBtn.addEventListener('click', () => {
-            if (imageInput) imageInput.value = '';
-            const previewArea = document.getElementById('previewArea');
-            if (previewArea) previewArea.style.display = 'none';
-            document.getElementById('results').style.display = 'none';
-        });
-    }
-}
+        document.title = t('title');
 
-// Open camera
-async function openCamera() {
-    try {
-        // Check if getUserMedia is available
-        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-            // Fallback to file input for older browsers
-            const imageInput = document.getElementById('imageInput');
-            if (imageInput) {
-                imageInput.setAttribute('capture', 'environment');
-                imageInput.click();
+        const cropSel = document.getElementById('cropSelect');
+        if (cropSel) cropSel.setAttribute('aria-label', currentLang === 'hi' ? 'फसल चुनें' : 'Select crop');
+        const partSel = document.getElementById('plantPartSelect');
+        if (partSel) partSel.setAttribute('aria-label', currentLang === 'hi' ? 'प्रभावित भाग चुनें' : 'Select affected plant part');
+
+        const analyzeBtn = document.getElementById('analyzeBtn');
+        if (analyzeBtn && !analyzeBtn.disabled) {
+            analyzeBtn.textContent = t('analyze');
+        }
+
+        if (lastPredictionResult) {
+            renderPredictionResult(lastPredictionResult, lastAnalyzedImageSrc);
+        }
+        if (lastHealthStatus !== null) {
+            renderSystemStatus(lastHealthStatus);
+        }
+        renderHistoryList();
+    }
+
+    function renderSystemStatus(health) {
+        lastHealthStatus = health;
+        const banner = document.getElementById('systemStatusBanner');
+        if (!banner) return;
+
+        if (!health || health.offline) {
+            banner.className = 'system-status-banner offline';
+            banner.textContent = t('statusOffline');
+            banner.style.display = 'block';
+            return;
+        }
+        if (health.multiclass_ready) {
+            banner.className = 'system-status-banner info';
+            banner.textContent = t('statusFullReady');
+            banner.style.display = 'block';
+            return;
+        }
+        if (health.gemini_configured) {
+            banner.className = 'system-status-banner info';
+            banner.textContent = t('statusGeminiReady');
+            banner.style.display = 'block';
+            return;
+        }
+        banner.className = 'system-status-banner warn';
+        banner.textContent = t('statusSetupNeeded');
+        banner.style.display = 'block';
+    }
+
+    async function checkBackendHealth() {
+        const cfg = getConfig();
+        if (!cfg.HEALTH_URL || typeof fetch !== 'function') return;
+        try {
+            const resp = await fetch(cfg.HEALTH_URL);
+            if (!resp.ok) {
+                renderSystemStatus({ offline: true });
+                return;
             }
+            const data = await resp.json();
+            renderSystemStatus(data);
+        } catch (_err) {
+            renderSystemStatus({ offline: true });
+        }
+    }
+
+    function showInlineError(message) {
+        const banner = document.getElementById('inlineErrorBanner');
+        const textEl = document.getElementById('inlineErrorText');
+        if (banner && textEl) {
+            textEl.textContent = message;
+            banner.style.display = 'flex';
+        }
+    }
+
+    function hideInlineError() {
+        const banner = document.getElementById('inlineErrorBanner');
+        if (banner) {
+            banner.style.display = 'none';
+        }
+    }
+
+    function resetSelectionState() {
+        if (activeAnalysisController) {
+            activeAnalysisController.abort();
+            activeAnalysisController = null;
+        }
+        lastPredictionResult = null;
+        lastAnalyzedImageSrc = '';
+
+        const imageInput = document.getElementById('imageInput');
+        if (imageInput) imageInput.value = '';
+
+        const previewImage = document.getElementById('previewImage');
+        if (previewImage) previewImage.removeAttribute('src');
+
+        const previewArea = document.getElementById('previewArea');
+        if (previewArea) previewArea.style.display = 'none';
+
+        const uploadButtons = document.getElementById('uploadButtons') || document.querySelector('.upload-buttons');
+        if (uploadButtons) uploadButtons.style.display = 'flex';
+
+        const resultsSection = document.getElementById('results');
+        if (resultsSection) resultsSection.style.display = 'none';
+
+        hideInlineError();
+    }
+
+    function handleFileSelect(file) {
+        hideInlineError();
+        const check = validateImageFile(file);
+        if (!check.valid) {
+            showInlineError(t(check.errorKey));
             return;
         }
 
-        // Request camera access
-        const stream = await navigator.mediaDevices.getUserMedia({
-            video: {
-                facingMode: 'environment' // Use back camera on mobile
-            }
-        });
+        // Clear any stale prediction before showing new preview
+        lastPredictionResult = null;
+        const resultsSection = document.getElementById('results');
+        if (resultsSection) resultsSection.style.display = 'none';
 
-        // Create camera preview modal
-        const modal = document.createElement('div');
-        modal.style.cssText = `
-            position: fixed;
-            top: 0;
-            left: 0;
-            width: 100%;
-            height: 100%;
-            background: rgba(0, 0, 0, 0.9);
-            z-index: 10000;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: center;
-        `;
-
-        const video = document.createElement('video');
-        video.srcObject = stream;
-        video.autoplay = true;
-        video.playsInline = true;
-        video.style.cssText = `
-            width: 100%;
-            max-width: 600px;
-            height: auto;
-            border-radius: 8px;
-        `;
-
-        const controls = document.createElement('div');
-        controls.style.cssText = `
-            display: flex;
-            gap: 1rem;
-            margin-top: 2rem;
-        `;
-
-        const captureBtn = document.createElement('button');
-        captureBtn.textContent = currentLang === 'hi' ? 'फोटो लें' : 'Capture Photo';
-        captureBtn.className = 'btn-primary';
-        captureBtn.style.cssText = `
-            padding: 1rem 2rem;
-            font-size: 1.1rem;
-            border-radius: 50px;
-        `;
-
-        const cancelBtn = document.createElement('button');
-        cancelBtn.textContent = currentLang === 'hi' ? 'रद्द करें' : 'Cancel';
-        cancelBtn.className = 'btn-secondary';
-        cancelBtn.style.cssText = `
-            padding: 1rem 2rem;
-            font-size: 1.1rem;
-            border-radius: 50px;
-        `;
-
-        controls.appendChild(captureBtn);
-        controls.appendChild(cancelBtn);
-        modal.appendChild(video);
-        modal.appendChild(controls);
-        document.body.appendChild(modal);
-
-        // Capture photo
-        captureBtn.addEventListener('click', () => {
-            const canvas = document.createElement('canvas');
-            canvas.width = video.videoWidth;
-            canvas.height = video.videoHeight;
-            const ctx = canvas.getContext('2d');
-            ctx.drawImage(video, 0, 0);
-
-            // Stop camera stream
-            stream.getTracks().forEach(track => track.stop());
-
-            // Convert to blob and handle as file
-            canvas.toBlob((blob) => {
-                const file = new File([blob], 'camera-photo.jpg', { type: 'image/jpeg' });
-                handleFileSelect(file);
-                document.body.removeChild(modal);
-            }, 'image/jpeg', 0.9);
-        });
-
-        // Cancel camera
-        cancelBtn.addEventListener('click', () => {
-            stream.getTracks().forEach(track => track.stop());
-            document.body.removeChild(modal);
-        });
-
-        // Also close on click outside video area
-        modal.addEventListener('click', (e) => {
-            if (e.target === modal) {
-                stream.getTracks().forEach(track => track.stop());
-                document.body.removeChild(modal);
-            }
-        });
-
-    } catch (error) {
-        console.error('Error accessing camera:', error);
-        
-        // Fallback to file input if camera access fails
-        const imageInput = document.getElementById('imageInput');
-        if (imageInput) {
-            imageInput.setAttribute('capture', 'environment');
-            imageInput.click();
-        } else {
-            showError(
-                currentLang === 'hi' 
-                    ? 'कैमरा तक पहुंचने में त्रुटि। कृपया फ़ाइल अपलोड का उपयोग करें।'
-                    : 'Error accessing camera. Please use file upload instead.'
-            );
-        }
-    }
-}
-
-// Handle file selection
-function handleFileSelect(file) {
-    if (file && file.type.startsWith('image/')) {
         const reader = new FileReader();
         reader.onload = (e) => {
             const previewImage = document.getElementById('previewImage');
             const previewArea = document.getElementById('previewArea');
-            
-            if (previewImage) {
-                previewImage.src = e.target.result;
-            }
-            
-            if (previewArea) {
-                previewArea.style.display = 'flex';
-            }
-            
-            // Hide upload buttons
-            const uploadButtons = document.querySelector('.upload-buttons');
-            if (uploadButtons) {
-                uploadButtons.style.display = 'none';
-            }
+            const uploadButtons = document.getElementById('uploadButtons') || document.querySelector('.upload-buttons');
+
+            if (previewImage) previewImage.src = e.target.result;
+            if (previewArea) previewArea.style.display = 'flex';
+            if (uploadButtons) uploadButtons.style.display = 'none';
+        };
+        reader.onerror = () => {
+            showInlineError(t('fileReadError'));
         };
         reader.readAsDataURL(file);
     }
-}
 
-// Convert image to base64
-function imageToBase64(imageElement) {
-    return new Promise((resolve, reject) => {
-        // Wait for image to load
-        if (!imageElement.complete) {
-            imageElement.onload = () => processImage();
-            imageElement.onerror = () => reject(new Error('Image failed to load'));
-        } else {
-            processImage();
-        }
-
-        function processImage() {
-            try {
-                const canvas = document.createElement('canvas');
-                const ctx = canvas.getContext('2d');
-                
-                // Set canvas dimensions
-                const maxWidth = 1024;
-                const maxHeight = 1024;
-                let width = imageElement.naturalWidth || imageElement.width;
-                let height = imageElement.naturalHeight || imageElement.height;
-                
-                // Resize if too large
-                if (width > maxWidth || height > maxHeight) {
-                    const ratio = Math.min(maxWidth / width, maxHeight / height);
-                    width = width * ratio;
-                    height = height * ratio;
+    async function openCamera() {
+        hideInlineError();
+        try {
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                const imageInput = document.getElementById('imageInput');
+                if (imageInput) {
+                    imageInput.setAttribute('capture', 'environment');
+                    imageInput.click();
+                } else {
+                    showInlineError(t('cameraFallbackError'));
                 }
-                
-                canvas.width = width;
-                canvas.height = height;
-                
-                // Draw image to canvas
-                ctx.drawImage(imageElement, 0, 0, width, height);
-                
-                // Convert to base64
-                const base64 = canvas.toDataURL('image/jpeg', 0.85);
-                // Remove data:image/jpeg;base64, prefix
-                const base64Data = base64.split(',')[1];
-                
-                if (!base64Data) {
-                    reject(new Error('Failed to convert image to base64'));
+                return;
+            }
+
+            const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+
+            const modal = document.createElement('div');
+            modal.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.9);z-index:10000;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:1rem;';
+
+            const video = document.createElement('video');
+            video.srcObject = stream;
+            video.autoplay = true;
+            video.playsInline = true;
+            video.style.cssText = 'width:100%;max-width:600px;border-radius:10px;';
+
+            const controls = document.createElement('div');
+            controls.style.cssText = 'display:flex;gap:1rem;margin-top:1.5rem;';
+
+            const captureBtn = document.createElement('button');
+            captureBtn.type = 'button';
+            captureBtn.className = 'btn-primary';
+            captureBtn.textContent = currentLang === 'hi' ? 'फोटो लें' : 'Capture Photo';
+
+            const cancelBtn = document.createElement('button');
+            cancelBtn.type = 'button';
+            cancelBtn.className = 'btn-secondary';
+            cancelBtn.textContent = currentLang === 'hi' ? 'रद्द करें' : 'Cancel';
+
+            const closeModal = () => {
+                stream.getTracks().forEach((track) => track.stop());
+                if (modal.parentNode) modal.parentNode.removeChild(modal);
+            };
+
+            captureBtn.addEventListener('click', () => {
+                const canvas = document.createElement('canvas');
+                canvas.width = video.videoWidth || 640;
+                canvas.height = video.videoHeight || 480;
+                const ctx = canvas.getContext('2d');
+                if (!ctx) {
+                    closeModal();
+                    showInlineError(t('cameraCaptureError'));
                     return;
                 }
-                
-                resolve(base64Data);
-            } catch (error) {
-                reject(error);
-            }
-        }
-    });
-}
-
-// Helper function to list available models (for debugging)
-async function listAvailableModels() {
-    try {
-        if (!GEMINI_API_KEY || GEMINI_API_KEY === 'YOUR_GEMINI_API_KEY_HERE' || GEMINI_API_KEY.trim() === '') {
-            console.warn('API key not configured, cannot list models');
-            return [];
-        }
-
-        const apiUrl = `https://generativelanguage.googleapis.com/v1/models?key=${GEMINI_API_KEY}`;
-        const response = await fetch(apiUrl);
-        
-        if (response.ok) {
-            const data = await response.json();
-            const models = data.models || [];
-            console.log('Available models:', models.map(m => m.name));
-            return models.map(m => m.name);
-        } else {
-            console.warn('Could not list models:', await response.text());
-            return [];
-        }
-    } catch (error) {
-        console.warn('Error listing models:', error);
-        return [];
-    }
-}
-
-// Call Gemini API for insect identification
-async function callGeminiAPI(imageBase64) {
-    try {
-        // Check if API key is configured
-        if (!GEMINI_API_KEY || GEMINI_API_KEY === 'YOUR_GEMINI_API_KEY_HERE' || GEMINI_API_KEY.trim() === '') {
-            throw new Error('API_KEY_NOT_CONFIGURED');
-        }
-
-        // Create prompt based on language
-        const prompt = currentLang === 'hi' 
-            ? `यह एक कृषि कीट पहचान प्रणाली है। इस छवि में दिखाई देने वाले कीट की पहचान करें और निम्नलिखित जानकारी JSON format में दें:
-{
-  "name": "कीट का सामान्य नाम (हिंदी और अंग्रेजी दोनों)",
-  "scientific": "वैज्ञानिक नाम",
-  "family": "परिवार",
-  "habitat": "आवास",
-  "harmful": "हाँ - हानिकारक या नहीं - लाभकारी",
-  "recommendation": "कीट नियंत्रण के लिए सुझाव",
-  "description": "विस्तृत विवरण"
-}
-
-कृपया केवल JSON response दें, कोई अन्य text नहीं।`
-            : `This is an agricultural pest identification system. Identify the insect shown in this image and provide the following information in JSON format:
-{
-  "name": "Common name of the insect (both English and Hindi if possible)",
-  "scientific": "Scientific name",
-  "family": "Family",
-  "habitat": "Habitat",
-  "harmful": "Yes - Harmful or No - Beneficial",
-  "recommendation": "Recommendation for pest control",
-  "description": "Detailed description"
-}
-
-Please provide only the JSON response, no other text.`;
-
-        const requestBody = {
-            contents: [{
-                parts: [
-                    {
-                        text: prompt
+                ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+                canvas.toBlob(
+                    (blob) => {
+                        closeModal();
+                        if (!blob) {
+                            showInlineError(t('cameraCaptureError'));
+                            return;
+                        }
+                        const file = new File([blob], 'camera-photo.jpg', { type: 'image/jpeg' });
+                        handleFileSelect(file);
                     },
-                    {
-                        inline_data: {
-                            mime_type: "image/jpeg",
-                            data: imageBase64
-                        }
-                    }
-                ]
-            }],
-            generationConfig: {
-                temperature: 0.4,
-                topK: 32,
-                topP: 1,
-                maxOutputTokens: 2048,
-            },
-            safetySettings: [
-                {
-                    category: "HARM_CATEGORY_HARASSMENT",
-                    threshold: "BLOCK_MEDIUM_AND_ABOVE"
-                },
-                {
-                    category: "HARM_CATEGORY_HATE_SPEECH",
-                    threshold: "BLOCK_MEDIUM_AND_ABOVE"
-                },
-                {
-                    category: "HARM_CATEGORY_SEXUALLY_EXPLICIT",
-                    threshold: "BLOCK_MEDIUM_AND_ABOVE"
-                },
-                {
-                    category: "HARM_CATEGORY_DANGEROUS_CONTENT",
-                    threshold: "BLOCK_MEDIUM_AND_ABOVE"
-                }
-            ]
-        };
+                    'image/jpeg',
+                    0.9
+                );
+            });
 
-        // List of models to try in order (prioritize free-tier available models)
-        // Free tier typically supports: gemini-1.5-flash, gemini-1.5-pro (with limits)
-        const modelsToTry = [
-                     // More capable model with vision - free tier supported
-            'gemini-2.5-flash',            // Specific version that might be available
-        ];
+            cancelBtn.addEventListener('click', closeModal);
+            modal.addEventListener('click', (e) => {
+                if (e.target === modal) closeModal();
+            });
 
-        // API versions to try
-        const apiVersions = ['v1', 'v1beta'];
+            controls.appendChild(captureBtn);
+            controls.appendChild(cancelBtn);
+            modal.appendChild(video);
+            modal.appendChild(controls);
+            document.body.appendChild(modal);
+        } catch (err) {
+            showInlineError(t('cameraFallbackError'));
+        }
+    }
 
-        let lastError = null;
-        let lastErrorData = null;
-
-        // Try each model with each API version
-        for (const model of modelsToTry) {
-            for (const version of apiVersions) {
-                const apiUrl = `https://generativelanguage.googleapis.com/${version}/models/${model}:generateContent?key=${GEMINI_API_KEY}`;
-                
-                console.log(`Trying model: ${model} with API version: ${version}`);
-                
+    function imageToBase64(imageElement) {
+        return new Promise((resolve, reject) => {
+            const process = () => {
                 try {
-                    const response = await fetch(apiUrl, {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                        },
-                        body: JSON.stringify(requestBody)
-                    });
-                    
-                    if (response.ok) {
-                        console.log(`Success with model: ${model} (${version})`);
-                        const data = await response.json();
-                        console.log('API Response:', data);
-                        
-                        if (!data.candidates || data.candidates.length === 0) {
-                            throw new Error('No response from API. Check if the model is available.');
-                        }
-
-                        const candidate = data.candidates[0];
-                        
-                        if (!candidate.content || !candidate.content.parts || candidate.content.parts.length === 0) {
-                            throw new Error('Invalid API response format - no content parts');
-                        }
-
-                        const responseText = candidate.content.parts[0].text;
-                        
-                        if (!responseText) {
-                            throw new Error('Empty response from API');
-                        }
-                        
-                        console.log('API Response Text:', responseText);
-                        
-                        // Extract JSON from response (handle cases where there might be extra text)
-                        let jsonMatch = responseText.match(/\{[\s\S]*\}/);
-                        if (!jsonMatch) {
-                            // Try to parse as is
-                            try {
-                                const parsed = JSON.parse(responseText);
-                                return parsed;
-                            } catch (e) {
-                                throw new Error('No valid JSON found in API response. Response: ' + responseText.substring(0, 200));
-                            }
-                        }
-
-                        try {
-                            const insectData = JSON.parse(jsonMatch[0]);
-                            
-                            // Validate required fields
-                            if (!insectData.name) {
-                                insectData.name = 'Unknown Insect';
-                            }
-                            if (!insectData.scientific) {
-                                insectData.scientific = 'N/A';
-                            }
-                            if (!insectData.family) {
-                                insectData.family = 'N/A';
-                            }
-                            if (!insectData.habitat) {
-                                insectData.habitat = 'N/A';
-                            }
-                            if (!insectData.harmful) {
-                                insectData.harmful = 'Unknown';
-                            }
-                            if (!insectData.recommendation) {
-                                insectData.recommendation = 'N/A';
-                            }
-                            if (!insectData.description) {
-                                insectData.description = 'No description available.';
-                            }
-                            
-                            return insectData;
-                        } catch (parseError) {
-                            console.error('JSON Parse Error:', parseError);
-                            throw new Error('Failed to parse JSON response: ' + parseError.message);
-                        }
-                    } else {
-                        // Not successful, save error and continue
-                        const errorText = await response.text();
-                        let errorData = {};
-                        try {
-                            errorData = JSON.parse(errorText);
-                        } catch (e) {
-                            errorData = { error: { message: errorText } };
-                        }
-                        
-                        lastError = response.status;
-                        lastErrorData = errorData;
-                        
-                        console.log(`Model ${model} (${version}) failed:`, errorData.error?.message || errorText);
-                        
-                        // If it's an API key issue, throw immediately
-                        if (response.status === 400 || response.status === 403) {
-                            throw new Error(`API_KEY_INVALID: ${errorData.error?.message || 'Invalid API key or request format'}`);
-                        }
-                        // For 429 (rate limit) or 404 (not found), continue trying other models
-                        // Rate limit might be specific to one model, so try others
-                        // Continue to next model/version
+                    const canvas = document.createElement('canvas');
+                    const ctx = canvas.getContext('2d');
+                    if (!ctx) {
+                        reject(new Error('Canvas context unavailable'));
+                        return;
                     }
-                } catch (fetchError) {
-                    // If it's an API key error, rethrow immediately
-                    if (fetchError.message.includes('API_KEY_INVALID')) {
-                        throw fetchError;
+                    const maxDim = 1024;
+                    let width = imageElement.naturalWidth || imageElement.width;
+                    let height = imageElement.naturalHeight || imageElement.height;
+                    if (!width || !height) {
+                        reject(new Error('Invalid image dimensions'));
+                        return;
                     }
-                    // For other errors (including RATE_LIMIT), continue trying other models
-                    lastError = fetchError.message;
-                    console.log(`Error with ${model} (${version}):`, fetchError.message);
+                    if (width > maxDim || height > maxDim) {
+                        const ratio = Math.min(maxDim / width, maxDim / height);
+                        width = Math.round(width * ratio);
+                        height = Math.round(height * ratio);
+                    }
+                    canvas.width = width;
+                    canvas.height = height;
+                    ctx.drawImage(imageElement, 0, 0, width, height);
+                    const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+                    const base64Data = dataUrl.split(',')[1];
+                    if (!base64Data) {
+                        reject(new Error('Empty base64 output'));
+                        return;
+                    }
+                    resolve(base64Data);
+                } catch (err) {
+                    reject(err);
                 }
-            }
-        }
+            };
 
-        // If we get here, all models failed
-        console.error('All models failed. Last error:', lastErrorData);
-        
-        // Check if all failures were due to rate limits
-        const allRateLimited = lastError === 429 || (lastErrorData?.error?.message?.includes('quota') || lastErrorData?.error?.message?.includes('rate limit'));
-        
-        if (lastError === 400 || lastError === 403) {
-            throw new Error('API_KEY_INVALID: Invalid API key or request format');
-        } else if (allRateLimited) {
-            throw new Error('RATE_LIMIT: API rate limit exceeded for all available models. Please try again later or check your API quota.');
-        } else {
-            const errorMsg = lastErrorData?.error?.message || `All models failed. Last status: ${lastError}`;
-            throw new Error(errorMsg + ' Please check your API key and available models.');
-        }
-
-    } catch (error) {
-        console.error('Gemini API Error:', error);
-        throw error;
-    }
-}
-
-// Call Custom Model API (Your trained EfficientNetB0)
-async function callCustomModelAPI(imageBase64) {
-    try {
-        console.log('Calling custom model API...');
-        
-        const response = await fetch(CUSTOM_MODEL_API_URL, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-                image: imageBase64
-            })
-        });
-        
-        if (!response.ok) {
-            const errorText = await response.text();
-            throw new Error(`Custom model API error: ${response.status} - ${errorText}`);
-        }
-        
-        const data = await response.json();
-        console.log('Custom model response:', data);
-        
-        return data;
-    } catch (error) {
-        console.error('Custom model API error:', error);
-        throw error;
-    }
-}
-
-// Combine results from custom model and Gemini
-function combineResults(customModelData, geminiData) {
-    // Prefer custom model for classification, Gemini for detailed info
-    const combined = {
-        name: customModelData.name || geminiData.name || 'Unknown',
-        scientific: geminiData.scientific || customModelData.scientific || 'N/A',
-        family: geminiData.family || customModelData.family || 'N/A',
-        habitat: geminiData.habitat || customModelData.habitat || 'N/A',
-        harmful: geminiData.harmful || customModelData.harmful || 'Unknown',
-        recommendation: geminiData.recommendation || customModelData.recommendation || 'N/A',
-        description: geminiData.description || customModelData.description || 'No description available.',
-        confidence: customModelData.confidence || null,
-        model_type: 'hybrid' // Indicates both models were used
-    };
-    
-    return combined;
-}
-
-// Analyze insect using Custom Model + Gemini API
-async function analyzeInsect() {
-    const previewImage = document.getElementById('previewImage');
-    const resultsSection = document.getElementById('results');
-    const resultImage = document.getElementById('resultImage');
-    const analyzeBtn = document.querySelector('.analyze-btn');
-    
-    if (!previewImage || !resultsSection || !resultImage) {
-        showError(currentLang === 'hi' ? 'छवि नहीं मिली' : 'Image not found');
-        return;
-    }
-
-    // Check if image is loaded
-    if (!previewImage.src || previewImage.src === '') {
-        showError(currentLang === 'hi' ? 'कृपया पहले एक छवि अपलोड करें' : 'Please upload an image first');
-        return;
-    }
-    
-    // Show loading state
-    if (analyzeBtn) {
-        const originalText = analyzeBtn.textContent;
-        analyzeBtn.textContent = languageData[currentLang].analyzing;
-        analyzeBtn.disabled = true;
-        analyzeBtn.style.opacity = '0.7';
-    }
-
-    try {
-        // Convert image to base64
-        const imageBase64 = await imageToBase64(previewImage);
-        
-        let customModelData = null;
-        let geminiData = null;
-        let finalData = null;
-        
-        // Step 1: Try custom model first (if enabled)
-        if (USE_CUSTOM_MODEL_FIRST) {
-            try {
-                console.log('Step 1: Using custom trained model...');
-                customModelData = await callCustomModelAPI(imageBase64);
-                console.log('Custom model prediction:', customModelData);
-            } catch (customError) {
-                console.warn('Custom model failed, will use Gemini:', customError);
-                // Continue to Gemini
-            }
-        }
-        
-        // Step 2: Use Gemini for detailed information
-        try {
-            console.log('Step 2: Getting detailed info from Gemini...');
-            geminiData = await callGeminiAPI(imageBase64);
-            console.log('Gemini response:', geminiData);
-        } catch (geminiError) {
-            console.warn('Gemini API failed:', geminiError);
-            // If we have custom model data, use it
-            if (customModelData) {
-                finalData = customModelData;
+            if (!imageElement.complete) {
+                imageElement.onload = process;
+                imageElement.onerror = () => reject(new Error('Image failed to load'));
             } else {
-                throw geminiError;
+                process();
             }
-        }
-        
-        // Step 3: Combine results
-        if (customModelData && geminiData) {
-            finalData = combineResults(customModelData, geminiData);
-            console.log('Combined results from both models:', finalData);
-        } else if (customModelData) {
-            finalData = customModelData;
-            console.log('Using custom model only:', finalData);
-        } else if (geminiData) {
-            finalData = geminiData;
-            console.log('Using Gemini only:', finalData);
-        } else {
-            throw new Error('Both models failed');
-        }
-        
-        // Update result image
-        resultImage.src = previewImage.src;
-        
-        // Update result information
-        const insectNameEl = document.getElementById('insectName');
-        const scientificNameEl = document.getElementById('scientificName');
+        });
+    }
+
+    function renderPredictionResult(data, imageSrc) {
+        const resultsSection = document.getElementById('results');
+        const resultImage = document.getElementById('resultImage');
+        if (!resultsSection || !resultImage) return;
+
+        const localized = (data.translations && data.translations[currentLang]) || data;
+
+        resultImage.src = imageSrc;
+
+        const nameEl = document.getElementById('insectName');
+        const sciEl = document.getElementById('scientificName');
         const familyEl = document.getElementById('family');
         const habitatEl = document.getElementById('habitat');
         const harmfulEl = document.getElementById('harmful');
-        const recommendationEl = document.getElementById('recommendation');
-        const descriptionEl = document.getElementById('description');
-        
-        if (insectNameEl) {
-            let nameText = finalData.name || 'Unknown';
-            if (finalData.confidence) {
-                nameText += ` (${(finalData.confidence * 100).toFixed(1)}% confidence)`;
-            }
-            insectNameEl.textContent = nameText;
-        }
-        if (scientificNameEl) scientificNameEl.textContent = finalData.scientific || 'N/A';
-        if (familyEl) familyEl.textContent = finalData.family || 'N/A';
-        if (habitatEl) habitatEl.textContent = finalData.habitat || 'N/A';
-        if (harmfulEl) harmfulEl.textContent = finalData.harmful || 'N/A';
-        if (recommendationEl) recommendationEl.textContent = finalData.recommendation || 'N/A';
-        if (descriptionEl) {
-            let descText = finalData.description || 'No description available.';
-            if (finalData.model_type === 'hybrid') {
-                descText += ' (Enhanced with AI analysis)';
-            }
-            descriptionEl.textContent = descText;
-        }
-        
-        // Show results section
-        resultsSection.style.display = 'block';
-        resultsSection.scrollIntoView({ behavior: 'smooth' });
-        
-    } catch (error) {
-        console.error('Analysis error:', error);
-        
-        // Handle specific errors
-        if (error.message === 'API_KEY_NOT_CONFIGURED') {
-            showError(
-                currentLang === 'hi' 
-                    ? 'कृपया config.js में अपना Gemini API Key डालें' 
-                    : 'Please add your Gemini API Key in config.js'
-            );
-            return;
-        } else if (error.message.includes('API_KEY_INVALID') || error.message.includes('403') || error.message.includes('400')) {
-            showError(
-                currentLang === 'hi' 
-                    ? 'API Key गलत है या invalid है। कृपया सही API Key डालें और Google AI Studio में verify करें।' 
-                    : 'Invalid API Key. Please check your API key and verify it in Google AI Studio.'
-            );
-            console.error('API Key Error Details:', error.message);
-            return;
-        } else if (error.message.includes('RATE_LIMIT') || error.message.includes('429')) {
-            showError(
-                currentLang === 'hi' 
-                    ? 'API limit पार हो गई है। कृपया कुछ समय बाद कोशिश करें' 
-                    : 'API rate limit exceeded. Please try again later'
-            );
-            return;
-        } else if (error.message.includes('Custom model API error') || error.message.includes('Failed to fetch')) {
-            // Custom model backend not available, try Gemini only
-            console.log('Custom model unavailable, using Gemini only...');
-            try {
-                const imageBase64 = await imageToBase64(previewImage);
-                const geminiData = await callGeminiAPI(imageBase64);
-                // Use Gemini data directly
-                const insectNameEl = document.getElementById('insectName');
-                const scientificNameEl = document.getElementById('scientificName');
-                const familyEl = document.getElementById('family');
-                const habitatEl = document.getElementById('habitat');
-                const harmfulEl = document.getElementById('harmful');
-                const recommendationEl = document.getElementById('recommendation');
-                const descriptionEl = document.getElementById('description');
-                
-                if (insectNameEl) insectNameEl.textContent = geminiData.name || 'Unknown';
-                if (scientificNameEl) scientificNameEl.textContent = geminiData.scientific || 'N/A';
-                if (familyEl) familyEl.textContent = geminiData.family || 'N/A';
-                if (habitatEl) habitatEl.textContent = geminiData.habitat || 'N/A';
-                if (harmfulEl) harmfulEl.textContent = geminiData.harmful || 'N/A';
-                if (recommendationEl) recommendationEl.textContent = geminiData.recommendation || 'N/A';
-                if (descriptionEl) descriptionEl.textContent = geminiData.description || 'No description available.';
-                
-                resultImage.src = previewImage.src;
-                resultsSection.style.display = 'block';
-                resultsSection.scrollIntoView({ behavior: 'smooth' });
-                return;
-            } catch (geminiError) {
-                // Both failed, use fallback
-                showError(
-                    currentLang === 'hi' 
-                        ? 'Backend unavailable. Fallback data use हो रहा है।' 
-                        : 'Backend unavailable. Using fallback data.'
-                );
-                useFallbackData(previewImage, resultsSection, resultImage);
-                return;
-            }
-        } else if (error.message.includes('Image failed to load') || error.message.includes('Failed to convert')) {
-            showError(
-                currentLang === 'hi' 
-                    ? 'छवि लोड करने में समस्या। कृपया दूसरी छवि try करें।' 
-                    : 'Error loading image. Please try a different image.'
-            );
-            return;
-        } else {
-            // Show error but also try fallback
-            showError(
-                currentLang === 'hi' 
-                    ? 'Error: ' + error.message + ' - Fallback data use हो रहा है' 
-                    : 'Error: ' + error.message + ' - Using fallback data'
-            );
-            // Fallback to sample data if API fails
-            console.log('Using fallback data due to error');
-            useFallbackData(previewImage, resultsSection, resultImage);
-        }
-    } finally {
-        // Reset analyze button
-        if (analyzeBtn) {
-            analyzeBtn.textContent = languageData[currentLang].analyze;
-            analyzeBtn.disabled = false;
-            analyzeBtn.style.opacity = '1';
-        }
-    }
-}
+        const preventionEl = document.getElementById('prevention');
+        const recEl = document.getElementById('recommendation');
+        const descEl = document.getElementById('description');
+        const badgeEl = document.getElementById('statusBadge');
 
-// Use fallback sample data if API fails
-function useFallbackData(previewImage, resultsSection, resultImage) {
-    const insectKeys = Object.keys(sampleInsects);
-    const randomKey = insectKeys[Math.floor(Math.random() * insectKeys.length)];
-    const insect = sampleInsects[randomKey][currentLang];
-    
-    resultImage.src = previewImage.src;
-    
-    const insectNameEl = document.getElementById('insectName');
-    const scientificNameEl = document.getElementById('scientificName');
-    const familyEl = document.getElementById('family');
-    const habitatEl = document.getElementById('habitat');
-    const harmfulEl = document.getElementById('harmful');
-    const recommendationEl = document.getElementById('recommendation');
-    const descriptionEl = document.getElementById('description');
-    
-    if (insectNameEl) insectNameEl.textContent = insect.name;
-    if (scientificNameEl) scientificNameEl.textContent = insect.scientific;
-    if (familyEl) familyEl.textContent = insect.family;
-    if (habitatEl) habitatEl.textContent = insect.habitat;
-    if (harmfulEl) harmfulEl.textContent = insect.harmful;
-    if (recommendationEl) recommendationEl.textContent = insect.recommendation;
-    if (descriptionEl) descriptionEl.textContent = insect.description;
-    
-    resultsSection.style.display = 'block';
-    resultsSection.scrollIntoView({ behavior: 'smooth' });
-}
-
-// Show error message
-function showError(message) {
-    // Create or update error message element
-    let errorDiv = document.getElementById('errorMessage');
-    if (!errorDiv) {
-        errorDiv = document.createElement('div');
-        errorDiv.id = 'errorMessage';
-        errorDiv.style.cssText = `
-            position: fixed;
-            top: 20px;
-            right: 20px;
-            background: #E74C3C;
-            color: white;
-            padding: 1rem 1.5rem;
-            border-radius: 8px;
-            box-shadow: 0 4px 20px rgba(0,0,0,0.2);
-            z-index: 10000;
-            max-width: 400px;
-            animation: slideIn 0.3s ease;
-        `;
-        document.body.appendChild(errorDiv);
-    }
-    
-    errorDiv.textContent = message;
-    
-    // Auto remove after 5 seconds
-    setTimeout(() => {
-        if (errorDiv) {
-            errorDiv.style.animation = 'slideOut 0.3s ease';
-            setTimeout(() => {
-                if (errorDiv && errorDiv.parentNode) {
-                    errorDiv.parentNode.removeChild(errorDiv);
-                }
-            }, 300);
+        if (nameEl) {
+            let label = localized.name || data.name || 'Unknown';
+            if (typeof data.confidence === 'number' && Number.isFinite(data.confidence)) {
+                label += ` (${(data.confidence * 100).toFixed(1)}% ${t('confidenceSuffix')})`;
+            }
+            nameEl.textContent = label;
         }
-    }, 5000);
-}
+        if (sciEl) sciEl.textContent = localized.scientific || data.scientific || 'N/A';
+        if (familyEl) familyEl.textContent = localized.family || data.family || 'N/A';
+        if (habitatEl) habitatEl.textContent = localized.habitat || data.habitat || 'N/A';
+        if (harmfulEl) harmfulEl.textContent = localized.harmful || data.harmful || 'Unknown';
+        if (preventionEl) preventionEl.textContent = localized.prevention || data.prevention || '-';
+        if (recEl) recEl.textContent = localized.recommendation || data.recommendation || '-';
+        if (descEl) descEl.textContent = localized.description || data.description || '-';
 
-// Setup smooth scroll for navigation links
-function setupSmoothScroll() {
-    document.querySelectorAll('a[href^="#"]').forEach(anchor => {
-        anchor.addEventListener('click', function (e) {
-            e.preventDefault();
-            const targetId = this.getAttribute('href');
-            if (targetId === '#') return;
-            
-            const target = document.querySelector(targetId);
-            if (target) {
-                target.scrollIntoView({
-                    behavior: 'smooth',
-                    block: 'start'
+        if (badgeEl) {
+            const statusCode = localized.status_code || data.status_code || (data.is_insect === false ? 'unknown' : '');
+            if (statusCode) {
+                badgeEl.className = `status-badge ${statusCode}`;
+                badgeEl.textContent = localized.harmful || data.harmful || statusCode;
+                badgeEl.style.display = 'inline-block';
+            } else {
+                badgeEl.style.display = 'none';
+            }
+        }
+
+        // Confidence Dashboard (only rendered for verified multiclass predictions)
+        const dashEl = document.getElementById('confidenceDashboard');
+        const listEl = document.getElementById('topPredictionsList');
+        if (dashEl && listEl) {
+            listEl.innerHTML = '';
+            if (Array.isArray(data.top_predictions) && data.top_predictions.length > 0) {
+                data.top_predictions.slice(0, 3).forEach((item) => {
+                    const pct = Math.max(0, Math.min(100, (Number(item.confidence) || 0) * 100));
+                    const row = document.createElement('div');
+                    row.className = 'pred-bar-row';
+                    row.innerHTML = `
+                        <span>${escapeHtml(String(item.class))}</span>
+                        <div class="pred-bar-track"><div class="pred-bar-fill" style="width:${pct.toFixed(1)}%"></div></div>
+                        <span>${pct.toFixed(1)}%</span>
+                    `;
+                    listEl.appendChild(row);
                 });
+                dashEl.style.display = 'block';
+            } else {
+                dashEl.style.display = 'none';
             }
-        });
-    });
-}
-
-// Add animation on scroll
-const observerOptions = {
-    threshold: 0.1,
-    rootMargin: '0px 0px -50px 0px'
-};
-
-const observer = new IntersectionObserver((entries) => {
-    entries.forEach(entry => {
-        if (entry.isIntersecting) {
-            entry.target.style.opacity = '1';
-            entry.target.style.transform = 'translateY(0)';
         }
-    });
-}, observerOptions);
 
-// Observe elements for animation
-document.addEventListener('DOMContentLoaded', () => {
-    const animatedElements = document.querySelectorAll('.step-card, .insect-item, .problem-list li, .solution-list li');
-    animatedElements.forEach(el => {
-        el.style.opacity = '0';
-        el.style.transform = 'translateY(20px)';
-        el.style.transition = 'opacity 0.6s ease, transform 0.6s ease';
-        observer.observe(el);
-    });
-});
+        // Grad-CAM Explainability section
+        const gradcamSec = document.getElementById('gradcamSection');
+        const gradcamGrid = document.getElementById('gradcamGrid');
+        const gradcamOrig = document.getElementById('gradcamOriginal');
+        const gradcamOverlay = document.getElementById('gradcamOverlay');
+        const gradcamNotice = document.getElementById('gradcamNotice');
+
+        if (gradcamSec && gradcamGrid && gradcamNotice) {
+            gradcamSec.style.display = 'block';
+            if (data.gradcam_overlay && gradcamOrig && gradcamOverlay) {
+                gradcamOrig.src = imageSrc;
+                gradcamOverlay.src = data.gradcam_overlay;
+                gradcamGrid.style.display = 'grid';
+                gradcamNotice.style.display = 'none';
+            } else {
+                gradcamGrid.style.display = 'none';
+                gradcamNotice.textContent = t('gradcamUnavailable');
+                gradcamNotice.style.display = 'block';
+            }
+        }
+
+        resultsSection.style.display = 'block';
+    }
+
+    function escapeHtml(str) {
+        return str
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    async function makeThumbnail(src, maxSize = 240) {
+        return new Promise((resolve) => {
+            const img = new Image();
+            img.onload = () => {
+                const canvas = document.createElement('canvas');
+                const ratio = Math.min(maxSize / img.width, maxSize / img.height, 1);
+                canvas.width = Math.round(img.width * ratio);
+                canvas.height = Math.round(img.height * ratio);
+                const ctx = canvas.getContext('2d');
+                if (!ctx) {
+                    resolve(src);
+                    return;
+                }
+                ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                resolve(canvas.toDataURL('image/jpeg', 0.7));
+            };
+            img.onerror = () => resolve(src);
+            img.src = src;
+        });
+    }
+
+    async function renderHistoryList() {
+        const listEl = document.getElementById('historyList');
+        const emptyEl = document.getElementById('historyEmpty');
+        if (!listEl || !emptyEl) return;
+
+        try {
+            const items = await HistoryStore.getAll();
+            listEl.innerHTML = '';
+            if (!items.length) {
+                emptyEl.style.display = 'block';
+                return;
+            }
+            emptyEl.style.display = 'none';
+
+            items.forEach((item) => {
+                const card = document.createElement('div');
+                card.className = 'history-card';
+                const localized = (item.result.translations && item.result.translations[currentLang]) || item.result;
+                const dateStr = new Date(item.timestamp).toLocaleString();
+                const confStr = typeof item.result.confidence === 'number'
+                    ? ` · ${(item.result.confidence * 100).toFixed(1)}%`
+                    : '';
+
+                card.innerHTML = `
+                    <img class="history-thumb" src="${item.thumbnail}" alt="${escapeHtml(localized.name || 'Insect')}">
+                    <div class="history-body">
+                        <h4>${escapeHtml(localized.name || 'Unknown')}</h4>
+                        <div class="history-meta">${escapeHtml(localized.harmful || '')}${escapeHtml(confStr)}<br>${escapeHtml(dateStr)}</div>
+                    </div>
+                    <div class="history-actions">
+                        <button type="button" class="btn-primary history-view-btn">${escapeHtml(t('viewRecord'))}</button>
+                        <button type="button" class="btn-secondary history-del-btn">${escapeHtml(t('deleteRecord'))}</button>
+                    </div>
+                `;
+
+                card.querySelector('.history-view-btn').addEventListener('click', () => {
+                    lastPredictionResult = item.result;
+                    lastAnalyzedImageSrc = item.thumbnail;
+                    renderPredictionResult(item.result, item.thumbnail);
+                    const resultsSec = document.getElementById('results');
+                    if (resultsSec) resultsSec.scrollIntoView({ behavior: 'smooth' });
+                });
+
+                card.querySelector('.history-del-btn').addEventListener('click', async () => {
+                    await HistoryStore.remove(item.id);
+                    renderHistoryList();
+                });
+
+                listEl.appendChild(card);
+            });
+        } catch (_err) {
+            emptyEl.style.display = 'block';
+        }
+    }
+
+    async function analyzeInsect() {
+        hideInlineError();
+        const previewImage = document.getElementById('previewImage');
+        const analyzeBtn = document.getElementById('analyzeBtn') || document.querySelector('.analyze-btn');
+
+        if (!previewImage || !previewImage.src) {
+            showInlineError(t('noImage'));
+            return;
+        }
+
+        if (activeAnalysisController) {
+            activeAnalysisController.abort();
+        }
+        activeAnalysisController = new AbortController();
+
+        if (analyzeBtn) {
+            analyzeBtn.textContent = t('analyzing');
+            analyzeBtn.disabled = true;
+            analyzeBtn.style.opacity = '0.7';
+        }
+
+        try {
+            const cfg = getConfig();
+            const imageBase64 = await imageToBase64(previewImage);
+            const crop = (document.getElementById('cropSelect') && document.getElementById('cropSelect').value) || '';
+            const plantPart = (document.getElementById('plantPartSelect') && document.getElementById('plantPartSelect').value) || '';
+
+            const resp = await fetch(cfg.ANALYZE_URL, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                signal: activeAnalysisController.signal,
+                body: JSON.stringify({
+                    image: imageBase64,
+                    lang: currentLang,
+                    crop,
+                    plant_part: plantPart,
+                    include_gradcam: true
+                })
+            });
+
+            const payload = await resp.json().catch(() => ({}));
+            if (!resp.ok || !payload.success) {
+                throw new Error(payload.message || t('analysisFailed'));
+            }
+
+            lastPredictionResult = payload;
+            lastAnalyzedImageSrc = previewImage.src;
+            renderPredictionResult(payload, previewImage.src);
+
+            const resultsSection = document.getElementById('results');
+            if (resultsSection) resultsSection.scrollIntoView({ behavior: 'smooth' });
+
+            // Save to IndexedDB history
+            try {
+                const thumb = await makeThumbnail(previewImage.src);
+                await HistoryStore.add({
+                    timestamp: Date.now(),
+                    thumbnail: thumb,
+                    result: payload
+                });
+                renderHistoryList();
+            } catch (_historyErr) {
+                // Non-fatal: history storage failure shouldn't break prediction display
+            }
+        } catch (err) {
+            if (err && err.name === 'AbortError') return;
+            showInlineError((err && err.message) || t('analysisFailed'));
+        } finally {
+            activeAnalysisController = null;
+            if (analyzeBtn) {
+                analyzeBtn.textContent = t('analyze');
+                analyzeBtn.disabled = false;
+                analyzeBtn.style.opacity = '1';
+            }
+        }
+    }
+
+    function setupEventListeners() {
+        if (listenersBound) return;
+        listenersBound = true;
+
+        document.querySelectorAll('.lang-btn').forEach((btn) => {
+            btn.addEventListener('click', () => switchLanguage(btn.dataset.lang));
+        });
+
+        document.querySelectorAll('.start-btn, .hero-cta').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const el = document.getElementById('identify');
+                if (el) el.scrollIntoView({ behavior: 'smooth' });
+            });
+        });
+
+        const learnMoreBtn = document.querySelector('.hero-buttons .btn-secondary');
+        if (learnMoreBtn) {
+            learnMoreBtn.addEventListener('click', () => {
+                const about = document.getElementById('about') || document.querySelector('.problem-section');
+                if (about) about.scrollIntoView({ behavior: 'smooth' });
+            });
+        }
+
+        const cameraBtn = document.getElementById('cameraBtn');
+        if (cameraBtn) cameraBtn.addEventListener('click', openCamera);
+
+        const uploadPhotoBtn = document.getElementById('uploadPhotoBtn');
+        const imageInput = document.getElementById('imageInput');
+        if (uploadPhotoBtn && imageInput) {
+            uploadPhotoBtn.addEventListener('click', () => imageInput.click());
+            imageInput.addEventListener('change', (e) => {
+                if (e.target.files && e.target.files[0]) {
+                    handleFileSelect(e.target.files[0]);
+                }
+            });
+        }
+
+        const uploadCard = document.querySelector('.upload-card');
+        if (uploadCard) {
+            uploadCard.addEventListener('dragover', (e) => {
+                e.preventDefault();
+                uploadCard.style.borderColor = '#50C878';
+                uploadCard.style.background = '#F0FDF4';
+            });
+            uploadCard.addEventListener('dragleave', () => {
+                uploadCard.style.borderColor = '#E0E0E0';
+                uploadCard.style.background = '#FFFFFF';
+            });
+            uploadCard.addEventListener('drop', (e) => {
+                e.preventDefault();
+                uploadCard.style.borderColor = '#E0E0E0';
+                uploadCard.style.background = '#FFFFFF';
+                const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+                if (file) handleFileSelect(file);
+            });
+        }
+
+        const analyzeBtn = document.getElementById('analyzeBtn');
+        if (analyzeBtn) analyzeBtn.addEventListener('click', analyzeInsect);
+
+        const retryBtn = document.getElementById('retryBtn');
+        if (retryBtn) retryBtn.addEventListener('click', analyzeInsect);
+
+        const removeBtn = document.getElementById('removeBtn');
+        if (removeBtn) removeBtn.addEventListener('click', resetSelectionState);
+
+        const clearHistoryBtn = document.getElementById('clearHistoryBtn');
+        if (clearHistoryBtn) {
+            clearHistoryBtn.addEventListener('click', async () => {
+                if (typeof window !== 'undefined' && window.confirm && !window.confirm(t('confirmClearHistory'))) {
+                    return;
+                }
+                await HistoryStore.clear();
+                renderHistoryList();
+            });
+        }
+
+        document.querySelectorAll('a[href^="#"]').forEach((anchor) => {
+            anchor.addEventListener('click', function (e) {
+                const targetId = this.getAttribute('href');
+                if (!targetId || targetId === '#') return;
+                const target = document.querySelector(targetId);
+                if (target) {
+                    e.preventDefault();
+                    target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }
+            });
+        });
+    }
+
+    if (typeof document !== 'undefined') {
+        document.addEventListener('DOMContentLoaded', () => {
+            switchLanguage('en');
+            setupEventListeners();
+            renderHistoryList();
+            checkBackendHealth();
+        });
+    }
+
+    const exported = {
+        validateImageFile,
+        switchLanguage,
+        handleFileSelect,
+        resetSelectionState,
+        analyzeInsect,
+        renderPredictionResult,
+        renderSystemStatus,
+        checkBackendHealth,
+        HistoryStore,
+        getState: () => ({ currentLang, lastPredictionResult, lastAnalyzedImageSrc })
+    };
+
+    if (typeof window !== 'undefined') {
+        window.AgriPestApp = exported;
+    }
+    if (typeof module !== 'undefined' && module.exports) {
+        module.exports = exported;
+    }
+})(typeof window !== 'undefined' ? window : globalThis);
