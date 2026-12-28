@@ -67,7 +67,8 @@ function createMockDOM() {
         'gradcamSection', 'gradcamGrid', 'gradcamOriginal', 'gradcamOverlay', 'gradcamNotice',
         'inlineErrorBanner', 'inlineErrorText', 'retryBtn', 'analyzeBtn', 'removeBtn',
         'cropSelect', 'plantPartSelect', 'historyList', 'historyEmpty', 'clearHistoryBtn',
-        'cameraBtn', 'uploadPhotoBtn', 'systemStatusBanner'
+        'cameraBtn', 'uploadPhotoBtn', 'systemStatusBanner',
+        'mobileMenuBtn', 'mobileNav', 'mobileNavBackdrop'
     ];
     ids.forEach((id) => makeEl(id));
 
@@ -411,4 +412,25 @@ test('preferences restore on reload and IndexedDB sync preserves local records',
     store[0].synced = true;
     await app.fetchAuthoritativeHistory();
     assert.equal(syncedPayload, null);
+});
+
+test('mobile navigation menu opens, closes, locks body scroll, and gallery/solution assets exist', () => {
+    const __dirname = path.dirname(fileURLToPath(import.meta.url));
+    const assetsDir = path.join(__dirname, '..', 'assets');
+    for (const f of ['aphid.jpg', 'ladybug.jpg', 'caterpillar.jpg', 'problem-crop-pest.jpg', 'solution-ai-scouting.svg']) {
+        assert.ok(fs.existsSync(path.join(assetsDir, f)), `Missing asset: ${f}`);
+    }
+
+    const { app, elements } = loadAppWithMocks(async () => ({}));
+    app.openMobileMenu();
+    assert.equal(elements.get('mobileNav').classList.contains('is-open'), true);
+    assert.equal(elements.get('mobileMenuBtn').getAttribute('aria-expanded'), 'true');
+    assert.equal(elements.get('mobileNavBackdrop').hidden, false);
+    assert.equal(globalThis.document.body.classList.contains('menu-open'), true);
+
+    app.closeMobileMenu();
+    assert.equal(elements.get('mobileNav').classList.contains('is-open'), false);
+    assert.equal(elements.get('mobileMenuBtn').getAttribute('aria-expanded'), 'false');
+    assert.equal(elements.get('mobileNavBackdrop').hidden, true);
+    assert.equal(globalThis.document.body.classList.contains('menu-open'), false);
 });
