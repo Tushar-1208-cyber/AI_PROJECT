@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title data-en="AgriPest - AI-Powered Pest Detection for Farmers" data-hi="AgriPest - किसानों के लिए AI-संचालित कीट पहचान">AgriPest - AI-Powered Pest Detection for Farmers</title>
-    <link rel="stylesheet" href="styles.css">
+    <link rel="stylesheet" href="styles.css?v=3">
 </head>
 <body>
     <header class="header">
@@ -122,7 +122,7 @@
         </section>
 
         <!-- Problem Statement Section -->
-        <section class="problem-section">
+        <section id="about" class="problem-section">
             <div class="container">
                 <div class="section-content">
                     <div class="content-left">
@@ -241,9 +241,36 @@
                 <h2 class="section-title" data-en="Identify" data-hi="पहचानें">Identify</h2>
                 <p class="section-subtitle" data-en="Start identifying insects in your crops now." data-hi="अभी अपनी फसलों में कीटों की पहचान शुरू करें।">Start identifying insects in your crops now.</p>
                 <div class="upload-card">
+                    <div id="systemStatusBanner" class="system-status-banner" role="status" style="display: none;"></div>
                     <h3 data-en="Capture or upload insect Photo" data-hi="कीट फोटो कैप्चर या अपलोड करें">Capture or upload insect Photo</h3>
                     <p data-en="Take a clear photo of the insect to identify if it's harmful to your crops." data-hi="यह पहचानने के लिए कीट की एक स्पष्ट फोटो लें कि यह आपकी फसलों के लिए हानिकारक है या नहीं।">Take a clear photo of the insect to identify if it's harmful to your crops.</p>
-                    <div class="upload-buttons">
+                    <div class="crop-context-grid">
+                        <div class="context-field">
+                            <label for="cropSelect" data-en="Crop (Optional)" data-hi="फसल (वैकल्पिक)">Crop (Optional)</label>
+                            <select id="cropSelect" aria-label="Select crop">
+                                <option value="" data-en="General / Any Crop" data-hi="सामान्य / कोई भी फसल">General / Any Crop</option>
+                                <option value="Wheat" data-en="Wheat" data-hi="गेहूं">Wheat</option>
+                                <option value="Rice" data-en="Rice" data-hi="धान">Rice</option>
+                                <option value="Cotton" data-en="Cotton" data-hi="कपास">Cotton</option>
+                                <option value="Tomato" data-en="Tomato" data-hi="टमाटर">Tomato</option>
+                                <option value="Potato" data-en="Potato" data-hi="आलू">Potato</option>
+                                <option value="Maize" data-en="Maize" data-hi="मक्का">Maize</option>
+                                <option value="Mustard" data-en="Mustard" data-hi="सरसों">Mustard</option>
+                            </select>
+                        </div>
+                        <div class="context-field">
+                            <label for="plantPartSelect" data-en="Affected Part (Optional)" data-hi="प्रभावित भाग (वैकल्पिक)">Affected Part (Optional)</label>
+                            <select id="plantPartSelect" aria-label="Select affected plant part">
+                                <option value="" data-en="Not Specified" data-hi="निर्दिष्ट नहीं">Not Specified</option>
+                                <option value="Leaves" data-en="Leaves" data-hi="पत्तियाँ">Leaves</option>
+                                <option value="Stem" data-en="Stem" data-hi="तना">Stem</option>
+                                <option value="Fruit/Pod" data-en="Fruit / Pod" data-hi="फल / फली">Fruit / Pod</option>
+                                <option value="Roots" data-en="Roots" data-hi="जड़ें">Roots</option>
+                                <option value="Flowers" data-en="Flowers" data-hi="फूल">Flowers</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="upload-buttons" id="uploadButtons">
                         <button class="btn-primary camera-btn" id="cameraBtn">
                             <svg width="20" height="20" viewBox="0 0 24 24" fill="white">
                                 <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z"/>
@@ -259,11 +286,17 @@
                             <span data-en="Upload Photo" data-hi="फोटो अपलोड करें">Upload Photo</span>
                         </button>
                     </div>
-                    <input type="file" id="imageInput" accept="image/*" hidden>
+                    <input type="file" id="imageInput" accept="image/jpeg,image/png,image/webp,image/bmp,image/gif" hidden>
+                    <div class="inline-error-banner" id="inlineErrorBanner" role="alert" style="display: none;">
+                        <span id="inlineErrorText"></span>
+                        <button type="button" class="btn-secondary retry-btn" id="retryBtn" data-en="Retry" data-hi="पुनः प्रयास करें">Retry</button>
+                    </div>
                     <div class="preview-area" id="previewArea" style="display: none;">
                         <img id="previewImage" src="" alt="Preview">
-                        <button class="btn-primary analyze-btn" data-en="Analyze Insect" data-hi="कीट का विश्लेषण करें">Analyze Insect</button>
-                        <button class="btn-secondary remove-btn" data-en="Remove" data-hi="हटाएं">Remove</button>
+                        <div class="preview-actions">
+                            <button type="button" class="btn-primary analyze-btn" id="analyzeBtn" data-en="Analyze Insect" data-hi="कीट का विश्लेषण करें">Analyze Insect</button>
+                            <button type="button" class="btn-secondary remove-btn" id="removeBtn" data-en="Remove" data-hi="हटाएं">Remove</button>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -278,8 +311,17 @@
                         <img id="resultImage" src="" alt="Insect">
                     </div>
                     <div class="result-info">
-                        <h3 id="insectName" data-en="Common Name" data-hi="सामान्य नाम">Common Name</h3>
-                        <p class="scientific-name" id="scientificName" data-en="Scientific Name" data-hi="वैज्ञानिक नाम">Scientific Name</p>
+                        <div class="result-header-row">
+                            <div>
+                                <h3 id="insectName">-</h3>
+                                <p class="scientific-name" id="scientificName">-</p>
+                            </div>
+                            <span class="status-badge" id="statusBadge" style="display: none;"></span>
+                        </div>
+                        <div class="confidence-dashboard" id="confidenceDashboard" style="display: none;">
+                            <h4 data-en="Confidence Breakdown" data-hi="विश्वास स्तर विवरण">Confidence Breakdown</h4>
+                            <div id="topPredictionsList" class="top-predictions-list"></div>
+                        </div>
                         <div class="info-grid">
                             <div class="info-item">
                                 <span class="label" data-en="Family:" data-hi="परिवार:">Family:</span>
@@ -294,16 +336,49 @@
                                 <span class="value" id="harmful">-</span>
                             </div>
                             <div class="info-item">
+                                <span class="label" data-en="Prevention:" data-hi="रोकथाम:">Prevention:</span>
+                                <span class="value" id="prevention">-</span>
+                            </div>
+                            <div class="info-item full-width">
                                 <span class="label" data-en="Recommendation:" data-hi="सुझाव:">Recommendation:</span>
                                 <span class="value" id="recommendation">-</span>
                             </div>
                         </div>
                         <div class="description">
                             <h4 data-en="Description" data-hi="विवरण">Description</h4>
-                            <p id="description" data-en="No description available." data-hi="कोई विवरण उपलब्ध नहीं है।">No description available.</p>
+                            <p id="description">-</p>
+                        </div>
+                        <div class="gradcam-section" id="gradcamSection" style="display: none;">
+                            <h4 data-en="Grad-CAM Explainability" data-hi="Grad-CAM व्याख्या">Grad-CAM Explainability</h4>
+                            <div class="gradcam-grid" id="gradcamGrid" style="display: none;">
+                                <div class="gradcam-card">
+                                    <span data-en="Original" data-hi="मूल छवि">Original</span>
+                                    <img id="gradcamOriginal" src="" alt="Original input">
+                                </div>
+                                <div class="gradcam-card">
+                                    <span data-en="Model Attention" data-hi="मॉडल फोकस">Model Attention</span>
+                                    <img id="gradcamOverlay" src="" alt="Grad-CAM heatmap overlay">
+                                </div>
+                            </div>
+                            <p id="gradcamNotice" class="gradcam-notice" style="display: none;"></p>
                         </div>
                     </div>
                 </div>
+            </div>
+        </section>
+
+        <!-- Prediction History Section -->
+        <section id="history" class="history-section">
+            <div class="container">
+                <div class="history-header">
+                    <div>
+                        <h2 class="section-title" data-en="Recent Identifications" data-hi="हाल की पहचान">Recent Identifications</h2>
+                        <p class="section-subtitle" data-en="Saved locally in your browser via IndexedDB." data-hi="आपके ब्राउज़र में स्थानीय रूप से सहेजा गया।">Saved locally in your browser via IndexedDB.</p>
+                    </div>
+                    <button type="button" class="btn-secondary clear-history-btn" id="clearHistoryBtn" data-en="Clear History" data-hi="इतिहास साफ़ करें">Clear History</button>
+                </div>
+                <p id="historyEmpty" class="history-empty" data-en="No saved identifications yet." data-hi="अभी तक कोई पहचान सहेजी नहीं गई है।">No saved identifications yet.</p>
+                <div id="historyList" class="history-grid"></div>
             </div>
         </section>
 
@@ -340,7 +415,7 @@
         </div>
     </footer>
 
-    <script src="config.js"></script>
-    <script src="script.js"></script>
+    <script src="config.js?v=3"></script>
+    <script src="script.js?v=3"></script>
 </body>
 </html>
