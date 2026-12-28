@@ -1,16 +1,20 @@
 """Durable SQLite persistence, schema migrations, backups, and upload storage for AgriPest."""
 
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import hashlib
+import io
 import json
 import logging
 import os
 from pathlib import Path
 import re
-import shutil
 import sqlite3
 import time
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+import zipfile
+
+from PIL import Image, UnidentifiedImageError
 
 logger = logging.getLogger("agripest.storage")
 
@@ -25,6 +29,8 @@ SAFE_EXT_MAP = {
     "BMP": ".bmp",
     "GIF": ".gif",
 }
+MAX_IMPORT_ZIP_BYTES = 50 * 1024 * 1024  # 50 MB uncompressed guard
+MAX_IMPORT_IMAGE_BYTES = 10 * 1024 * 1024
 
 
 class StorageError(RuntimeError):
@@ -102,16 +108,22 @@ class PersistentStore:
 
         self._run_migrations()
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connection(self) -> Iterator[sqlite3.Connection]:
+        """Open a SQLite connection, commit/rollback transaction, and always close the handle."""
         conn = sqlite3.connect(str(self.db_path), timeout=15.0)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA foreign_keys=ON;")
-        return conn
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA foreign_keys=ON;")
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     def _run_migrations(self) -> None:
         try:
-            with self._connect() as conn:
+            with self._connection() as conn:
                 conn.execute(
                     """
                     CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -124,52 +136,66 @@ class PersistentStore:
                 rows = conn.execute("SELECT version FROM schema_migrations").fetchall()
                 applied = {int(r["version"]) for r in rows}
 
-                pending = [m for m in MIGRATIONS if m[0] not in applied]
-                if pending and applied:
-                    # Automatic backup before applying new migrations on an existing DB
-                    self.create_backup(prefix="pre_migration")
+            pending = [m for m in MIGRATIONS if m[0] not in applied]
+            if pending and applied:
+                self.create_backup(prefix="pre_migration")
 
-                for version, name, fn in pending:
-                    fn(conn)
-                    conn.execute(
-                        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
-                        (version, name, _utc_now_iso()),
-                    )
-                    logger.info("Applied SQLite migration v%d (%s)", version, name)
+            if pending:
+                with self._connection() as conn:
+                    for version, name, fn in pending:
+                        fn(conn)
+                        conn.execute(
+                            "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
+                            (version, name, _utc_now_iso()),
+                        )
+                        logger.info("Applied SQLite migration v%d (%s)", version, name)
         except sqlite3.Error as exc:
             logger.exception("Database migration failed")
             raise StorageError(f"Database initialization failed: {exc}") from exc
 
     def create_backup(self, prefix: str = "manual") -> str:
-        """Create a consistent online SQLite backup inside data/backups/."""
+        """Create a consistent online SQLite backup inside data/backups/ and release all handles."""
         safe_prefix = re.sub(r"[^a-zA-Z0-9_-]", "_", prefix)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
         backup_file = self.backups_dir / f"agripest_{safe_prefix}_{stamp}.db"
         try:
-            with self._connect() as src, sqlite3.connect(str(backup_file)) as dst:
+            with self._connection() as src, closing(sqlite3.connect(str(backup_file))) as dst:
                 src.backup(dst)
+                dst.commit()
             return str(backup_file)
         except sqlite3.Error as exc:
             raise StorageError(f"Backup failed: {exc}") from exc
 
     def restore_backup(self, backup_path: str) -> None:
-        """Restore SQLite database from a verified backup file (creating a safety backup first)."""
+        """Restore SQLite database from a verified backup file (releasing all file handles)."""
         src_path = Path(backup_path)
         if not src_path.is_file():
             raise StorageError("Backup file does not exist.")
         if self.db_path.exists():
             self.create_backup(prefix="pre_restore")
         try:
-            with sqlite3.connect(str(src_path)) as src, sqlite3.connect(str(self.db_path)) as dst:
+            with closing(sqlite3.connect(str(src_path))) as src, closing(sqlite3.connect(str(self.db_path))) as dst:
                 src.backup(dst)
+                dst.commit()
             self._run_migrations()
         except sqlite3.Error as exc:
             raise StorageError(f"Restore failed: {exc}") from exc
 
-    def save_uploaded_image(self, image_bytes: bytes, image_format: str) -> Tuple[str, str]:
-        """Persist original uploaded image bytes in data/uploads/ deduplicated by SHA-256."""
+    def save_uploaded_image(self, image_bytes: bytes, image_format: Optional[str] = None) -> Tuple[str, str]:
+        """Validate and persist image bytes in data/uploads/ deduplicated by SHA-256."""
+        if not image_bytes or len(image_bytes) > MAX_IMPORT_IMAGE_BYTES:
+            raise StorageError("Image payload is empty or exceeds maximum allowed size.")
+        try:
+            with Image.open(io.BytesIO(image_bytes)) as probe:
+                detected_fmt = (probe.format or image_format or "").upper()
+                if detected_fmt not in SAFE_EXT_MAP:
+                    raise StorageError(f"Unsupported image format: {detected_fmt or 'unknown'}")
+                probe.verify()
+        except (UnidentifiedImageError, OSError, SyntaxError) as exc:
+            raise StorageError("Invalid or corrupted image file.") from exc
+
         sha256 = hashlib.sha256(image_bytes).hexdigest()
-        ext = SAFE_EXT_MAP.get((image_format or "").upper(), ".jpg")
+        ext = SAFE_EXT_MAP[detected_fmt]
         filename = f"{sha256}{ext}"
         dest = self.uploads_dir / filename
         if not dest.exists():
@@ -185,7 +211,7 @@ class PersistentStore:
             "last_viewed_record_id": None,
         }
         try:
-            with self._connect() as conn:
+            with self._connection() as conn:
                 rows = conn.execute("SELECT key, value_json FROM preferences").fetchall()
                 for r in rows:
                     try:
@@ -201,7 +227,7 @@ class PersistentStore:
         forbidden = {"gemini_api_key", "api_key", "secret", "password"}
         now = _utc_now_iso()
         try:
-            with self._connect() as conn:
+            with self._connection() as conn:
                 for key, val in updates.items():
                     clean_key = str(key).strip()[:64]
                     if not clean_key or clean_key.lower() in forbidden:
@@ -247,7 +273,6 @@ class PersistentStore:
         model_type = str(result.get("model_type") or "")
         now = _utc_now_iso()
 
-        # Strip transient/redundant fields before storing JSON
         stored_result = dict(result)
         stored_result.pop("image_url", None)
         stored_result.pop("record_id", None)
@@ -256,14 +281,19 @@ class PersistentStore:
             client_uid = f"rec:{ts}:{hashlib.sha1((insect_name + crop_val + part_val).encode('utf-8')).hexdigest()[:12]}"
 
         try:
-            with self._connect() as conn:
-                if client_uid:
-                    existing = conn.execute(
-                        "SELECT * FROM identifications WHERE client_uid = ?",
-                        (client_uid,),
-                    ).fetchone()
-                    if existing:
-                        return self._row_to_dict(existing)
+            with self._connection() as conn:
+                existing = conn.execute(
+                    "SELECT * FROM identifications WHERE client_uid = ?",
+                    (client_uid,),
+                ).fetchone()
+                if existing:
+                    if image_filename and not existing["image_filename"]:
+                        conn.execute(
+                            "UPDATE identifications SET image_sha256 = ?, image_filename = ?, updated_at = ? WHERE id = ?",
+                            (image_sha256, image_filename, now, existing["id"]),
+                        )
+                        existing = conn.execute("SELECT * FROM identifications WHERE id = ?", (existing["id"],)).fetchone()
+                    return self._row_to_dict(existing)
 
                 dup_by_meta = conn.execute(
                     """
@@ -274,6 +304,12 @@ class PersistentStore:
                     (ts, crop_val, part_val, insect_name),
                 ).fetchone()
                 if dup_by_meta:
+                    if image_filename and not dup_by_meta["image_filename"]:
+                        conn.execute(
+                            "UPDATE identifications SET image_sha256 = ?, image_filename = ?, updated_at = ? WHERE id = ?",
+                            (image_sha256, image_filename, now, dup_by_meta["id"]),
+                        )
+                        dup_by_meta = conn.execute("SELECT * FROM identifications WHERE id = ?", (dup_by_meta["id"],)).fetchone()
                     return self._row_to_dict(dup_by_meta)
 
                 if image_sha256:
@@ -334,6 +370,7 @@ class PersistentStore:
             "crop": row["crop"],
             "plant_part": row["plant_part"],
             "lang": row["lang"],
+            "image_sha256": row["image_sha256"],
             "image_filename": row["image_filename"],
             "image_url": f"/api/uploads/{row['image_filename']}" if row["image_filename"] else None,
             "result": result_data,
@@ -341,7 +378,7 @@ class PersistentStore:
 
     def list_identifications(self, limit: int = 200) -> List[Dict[str, Any]]:
         try:
-            with self._connect() as conn:
+            with self._connection() as conn:
                 rows = conn.execute(
                     "SELECT * FROM identifications ORDER BY created_at DESC LIMIT ?",
                     (max(1, min(limit, 1000)),),
@@ -352,7 +389,7 @@ class PersistentStore:
 
     def get_identification(self, record_id: int) -> Optional[Dict[str, Any]]:
         try:
-            with self._connect() as conn:
+            with self._connection() as conn:
                 row = conn.execute("SELECT * FROM identifications WHERE id = ?", (record_id,)).fetchone()
                 return self._row_to_dict(row) if row else None
         except sqlite3.Error as exc:
@@ -360,7 +397,7 @@ class PersistentStore:
 
     def delete_identification(self, record_id: int) -> bool:
         try:
-            with self._connect() as conn:
+            with self._connection() as conn:
                 cur = conn.execute("DELETE FROM identifications WHERE id = ?", (record_id,))
                 return cur.rowcount > 0
         except sqlite3.Error as exc:
@@ -368,7 +405,7 @@ class PersistentStore:
 
     def clear_identifications(self) -> int:
         try:
-            with self._connect() as conn:
+            with self._connection() as conn:
                 cur = conn.execute("DELETE FROM identifications")
                 return cur.rowcount
         except sqlite3.Error as exc:
@@ -383,12 +420,30 @@ class PersistentStore:
             "identifications": self.list_identifications(limit=1000),
         }
 
-    def import_bundle(self, bundle: Dict[str, Any]) -> Dict[str, int]:
-        """Import preferences and identification records safely without duplicating existing records."""
+    def export_zip_bytes(self) -> bytes:
+        """Export manifest.json plus all referenced image files from data/uploads/ as a ZIP archive."""
+        bundle = self.export_all()
+        buf = io.BytesIO()
+        added_images = set()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("manifest.json", json.dumps(bundle, indent=2))
+            for item in bundle["identifications"]:
+                fname = item.get("image_filename")
+                if not fname or fname in added_images:
+                    continue
+                img_path = self.uploads_dir / Path(fname).name
+                if img_path.is_file():
+                    zf.write(img_path, arcname=f"images/{img_path.name}")
+                    added_images.add(fname)
+        return buf.getvalue()
+
+    def import_bundle(self, bundle: Dict[str, Any], image_map: Optional[Dict[str, bytes]] = None) -> Dict[str, int]:
+        """Import preferences, identification records, and optional image bytes safely without duplicates."""
         if not isinstance(bundle, dict):
             raise StorageError("Invalid import bundle format.")
 
         imported_records = 0
+        restored_images = 0
         prefs = bundle.get("preferences")
         if isinstance(prefs, dict):
             self.update_preferences(prefs)
@@ -398,15 +453,68 @@ class PersistentStore:
             for idx, item in enumerate(records):
                 if not isinstance(item, dict) or not isinstance(item.get("result"), dict):
                     continue
+                img_bytes = None
+                fname = item.get("image_filename")
+                if image_map and fname and Path(fname).name in image_map:
+                    img_bytes = image_map[Path(fname).name]
+                elif isinstance(item.get("image_base64"), str):
+                    import base64
+                    try:
+                        raw = item["image_base64"].split(",", 1)[-1]
+                        img_bytes = base64.b64decode(raw, validate=True)
+                    except Exception:
+                        img_bytes = None
+
                 uid = item.get("client_uid") or f"import:{item.get('timestamp', 0)}:{item['result'].get('name', 'unknown')}:{idx}"
-                self.save_identification(
-                    result=item["result"],
-                    crop=item.get("crop", ""),
-                    plant_part=item.get("plant_part", ""),
-                    lang=item.get("lang", "en"),
-                    created_at_ms=item.get("timestamp"),
-                    client_uid=str(uid),
-                )
+                try:
+                    saved = self.save_identification(
+                        result=item["result"],
+                        image_bytes=img_bytes,
+                        crop=item.get("crop", ""),
+                        plant_part=item.get("plant_part", ""),
+                        lang=item.get("lang", "en"),
+                        created_at_ms=item.get("timestamp"),
+                        client_uid=str(uid),
+                    )
+                    if img_bytes and saved.get("image_filename"):
+                        restored_images += 1
+                except StorageError as exc:
+                    # Skip corrupted/invalid image bytes gracefully while preserving record metadata
+                    logger.warning("Skipping invalid image during import (%s): %s", uid, exc)
+                    self.save_identification(
+                        result=item["result"],
+                        image_bytes=None,
+                        crop=item.get("crop", ""),
+                        plant_part=item.get("plant_part", ""),
+                        lang=item.get("lang", "en"),
+                        created_at_ms=item.get("timestamp"),
+                        client_uid=str(uid),
+                    )
                 imported_records += 1
 
-        return {"imported_records": imported_records}
+        return {"imported_records": imported_records, "restored_images": restored_images}
+
+    def import_zip_bytes(self, zip_bytes: bytes) -> Dict[str, int]:
+        """Safely extract manifest.json and images/* from an exported ZIP archive."""
+        try:
+            with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+                infos = zf.infolist()
+                total_size = sum(info.file_size for info in infos)
+                if total_size > MAX_IMPORT_ZIP_BYTES:
+                    raise StorageError("Import archive exceeds maximum allowed uncompressed size.")
+                if "manifest.json" not in zf.namelist():
+                    raise StorageError("Import archive is missing manifest.json.")
+
+                manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+                image_map: Dict[str, bytes] = {}
+                for info in infos:
+                    if info.is_dir():
+                        continue
+                    norm = info.filename.replace("\\", "/")
+                    if norm.startswith("images/") and ".." not in norm:
+                        base_name = Path(norm).name
+                        if base_name and info.file_size <= MAX_IMPORT_IMAGE_BYTES:
+                            image_map[base_name] = zf.read(info.filename)
+                return self.import_bundle(manifest, image_map=image_map)
+        except (zipfile.BadZipFile, json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise StorageError(f"Invalid import ZIP archive: {exc}") from exc
