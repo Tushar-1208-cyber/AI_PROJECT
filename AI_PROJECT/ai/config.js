@@ -29,6 +29,12 @@
         GEMINI_PROXY_URL: `${API_BASE_URL}/predict-gemini`,
         HEALTH_URL: `${API_BASE_URL}/health`,
         METADATA_URL: `${API_BASE_URL}/metadata`,
+        PREFERENCES_URL: `${API_BASE_URL}/api/preferences`,
+        IDENTIFICATIONS_URL: `${API_BASE_URL}/api/identifications`,
+        IDENTIFICATIONS_SYNC_URL: `${API_BASE_URL}/api/identifications/sync`,
+        DATA_EXPORT_URL: `${API_BASE_URL}/api/data/export`,
+        DATA_IMPORT_URL: `${API_BASE_URL}/api/data/import`,
+        DATA_BACKUP_URL: `${API_BASE_URL}/api/data/backup`,
         MAX_FILE_SIZE_MB: 10,
         MAX_FILE_SIZE_BYTES: 10 * 1024 * 1024,
         ALLOWED_MIME_TYPES: ['image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif']
