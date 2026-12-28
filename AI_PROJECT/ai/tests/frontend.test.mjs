@@ -434,3 +434,43 @@ test('mobile navigation menu opens, closes, locks body scroll, and gallery/solut
     assert.equal(elements.get('mobileNavBackdrop').hidden, true);
     assert.equal(globalThis.document.body.classList.contains('menu-open'), false);
 });
+
+test('P2 & P3: switchLanguage with refreshHistory=false skips history fetch, and empty camera frame is blocked', async () => {
+    let historyFetches = 0;
+    const { app, elements } = loadAppWithMocks(async (url) => {
+        if (url.endsWith('/api/identifications')) historyFetches += 1;
+        return { ok: true, json: async () => ({ success: true, identifications: [] }) };
+    });
+
+    app.switchLanguage('hi', false, false);
+    assert.equal(historyFetches, 0);
+
+    // Mock navigator.mediaDevices.getUserMedia returning a stream with 0x0 video dimensions
+    let trackStopped = false;
+    Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: {
+            mediaDevices: {
+                getUserMedia: async () => ({
+                    getTracks: () => [{ stop: () => { trackStopped = true; } }]
+                })
+            }
+        }
+    });
+
+    await app.openCamera();
+    const modal = globalThis.document.body.children.find((c) => c.tagName === 'DIV');
+    assert.ok(modal, 'Camera modal should be appended');
+    const controls = modal.children.find((c) => c.children && c.children.length === 2);
+    const captureBtn = controls.children[0];
+    const cancelBtn = controls.children[1];
+
+    // Video has 0x0 dimensions by default -> Capture must fail safely without previewing
+    captureBtn.click();
+    assert.equal(elements.get('previewArea').style.display, undefined);
+    assert.equal(elements.get('inlineErrorBanner').style.display, 'flex');
+
+    // Modal remains open and cancelable
+    cancelBtn.click();
+    assert.equal(trackStopped, true);
+});
