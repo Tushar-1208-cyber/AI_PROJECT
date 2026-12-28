@@ -211,6 +211,10 @@
         if (gcOrig) gcOrig.setAttribute('alt', t('gradcamOrigAlt'));
         const gcOver = document.getElementById('gradcamOverlay');
         if (gcOver) gcOver.setAttribute('alt', t('gradcamOverlayAlt'));
+        const problemImg = document.getElementById('problemFieldImg');
+        if (problemImg) {
+            problemImg.setAttribute('alt', currentLang === 'hi' ? 'कृषि कीटों से प्रभावित फसल की पत्ती' : 'Crop leaf affected by agricultural pests');
+        }
 
         const analyzeBtn = document.getElementById('analyzeBtn');
         if (analyzeBtn && !analyzeBtn.disabled) {
