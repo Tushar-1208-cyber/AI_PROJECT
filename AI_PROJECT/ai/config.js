@@ -11,16 +11,19 @@
         (typeof window !== 'undefined' && window.AGRIPEST_API_BASE_URL) ||
         null;
 
-    const defaultLocalUrl =
+    const isLocalHost =
         typeof window !== 'undefined' &&
         window.location &&
-        window.location.hostname &&
-        window.location.hostname !== 'localhost' &&
-        window.location.hostname !== '127.0.0.1'
-            ? `${window.location.protocol}//${window.location.hostname}:5000`
+        (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+
+    const defaultApiUrl =
+        typeof window !== 'undefined' && window.location
+            ? (isLocalHost
+                ? (window.location.port === '5000' ? window.location.origin : 'http://localhost:5000')
+                : window.location.origin)
             : 'http://localhost:5000';
 
-    const API_BASE_URL = (overrideUrl || defaultLocalUrl).replace(/\/+$/, '');
+    const API_BASE_URL = (overrideUrl || defaultApiUrl).replace(/\/+$/, '');
 
     const config = {
         API_BASE_URL,
