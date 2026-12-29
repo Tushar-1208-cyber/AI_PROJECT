@@ -12,6 +12,15 @@ os.environ.setdefault("SERVE_FRONTEND", "true")
 
 from app import app as flask_app  # noqa: E402
 
+try:
+    import spaces
+
+    @spaces.GPU
+    def _zerogpu_keepalive():
+        return "ok"
+except ImportError:
+    pass
+
 fastapi_app = FastAPI(title="AgriPest API")
 
 with gr.Blocks(title="AgriPest API Status") as demo:
