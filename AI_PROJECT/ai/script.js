@@ -11,6 +11,31 @@
     let lastHealthStatus = null;
     let activeAnalysisController = null;
     let listenersBound = false;
+    let cachedHistoryItems = null;
+    let preferenceSaveSeq = 0;
+    let preferenceUserModified = false;
+    let activePreferenceController = null;
+
+    const CLASS_LABELS_HI = {
+        Ant: 'चींटी (Ant)',
+        Aphid: 'एफिड / माहू (Aphid)',
+        Bee: 'मधुमक्खी (Bee)',
+        Beetle: 'भृंग (Beetle)',
+        Butterfly: 'तितली (Butterfly)',
+        Caterpillar: 'इल्ली / कैटरपिलर (Caterpillar)',
+        Grasshopper: 'टिड्डा (Grasshopper)',
+        Ladybug: 'लेडीबग (Ladybug)',
+        Moth: 'पतंगा (Moth)',
+        Spider: 'मकड़ी (Spider)'
+    };
+
+    function translateClassLabel(className, lang) {
+        const key = String(className || '').trim();
+        if (lang === 'hi' && CLASS_LABELS_HI[key]) {
+            return CLASS_LABELS_HI[key];
+        }
+        return key;
+    }
 
     const UI_STRINGS = {
         en: {
@@ -256,21 +281,37 @@
     }
 
     async function persistPreferences(updates) {
+        const seq = ++preferenceSaveSeq;
+        preferenceUserModified = true;
         saveLocalPreferences(updates);
         const cfg = getConfig();
         if (!cfg.PREFERENCES_URL || typeof fetch !== 'function') return;
+        if (activePreferenceController && typeof activePreferenceController.abort === 'function') {
+            try {
+                activePreferenceController.abort();
+            } catch (_e) {}
+        }
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        activePreferenceController = controller;
         try {
             await fetch(cfg.PREFERENCES_URL, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
+                keepalive: true,
+                signal: controller ? controller.signal : undefined,
                 body: JSON.stringify(updates)
             });
         } catch (_err) {
-            // Backend may be offline; localStorage still preserves preferences
+            // Backend may be offline or superseded by newer preference change; localStorage still preserves latest
+        } finally {
+            if (seq === preferenceSaveSeq && activePreferenceController === controller) {
+                activePreferenceController = null;
+            }
         }
     }
 
     async function loadAndApplyPreferences() {
+        const startSeq = preferenceSaveSeq;
         let prefs = loadLocalPreferences();
         const cfg = getConfig();
         if (cfg.PREFERENCES_URL && typeof fetch === 'function') {
@@ -279,6 +320,9 @@
                 if (resp.ok) {
                     const data = await resp.json();
                     if (data && data.preferences) {
+                        if (preferenceUserModified || preferenceSaveSeq !== startSeq) {
+                            return loadLocalPreferences();
+                        }
                         prefs = { ...prefs, ...data.preferences };
                         saveLocalPreferences(prefs);
                     }
@@ -286,6 +330,10 @@
             } catch (_err) {
                 // Fall back to localStorage preferences
             }
+        }
+
+        if (preferenceUserModified || preferenceSaveSeq !== startSeq) {
+            return loadLocalPreferences();
         }
 
         const cropSel = document.getElementById('cropSelect');
@@ -388,7 +436,7 @@
             renderSystemStatus(lastHealthStatus);
         }
         if (refreshHistory) {
-            renderHistoryList();
+            renderHistoryList({ useCacheOnly: Array.isArray(cachedHistoryItems) });
         }
     }
 
@@ -733,7 +781,11 @@
             const statusCode = localized.status_code || data.status_code || (data.is_insect === false ? 'unknown' : '');
             if (statusCode) {
                 badgeEl.className = `status-badge ${statusCode}`;
-                badgeEl.textContent = localized.harmful || data.harmful || statusCode;
+                let badgeText = localized.harmful || data.harmful || statusCode;
+                if (data.verification_status === 'unverified_local_prediction' || (data.is_verified_insect === false && data.is_insect === true)) {
+                    badgeText += currentLang === 'hi' ? ' · असत्यापित (लोकल CNN)' : ' · Unverified (Local CNN)';
+                }
+                badgeEl.textContent = badgeText;
                 badgeEl.style.display = 'inline-block';
             } else {
                 badgeEl.style.display = 'none';
@@ -751,7 +803,7 @@
                     const row = document.createElement('div');
                     row.className = 'pred-bar-row';
                     row.innerHTML = `
-                        <span>${escapeHtml(String(item.class))}</span>
+                        <span>${escapeHtml(translateClassLabel(item.class, currentLang))}</span>
                         <div class="pred-bar-track"><div class="pred-bar-fill" style="width:${pct.toFixed(1)}%"></div></div>
                         <span>${pct.toFixed(1)}%</span>
                     `;
@@ -873,13 +925,17 @@
         return idbItems;
     }
 
-    async function renderHistoryList() {
+    async function renderHistoryList(options = {}) {
+        const useCacheOnly = Boolean(options && options.useCacheOnly);
         const listEl = document.getElementById('historyList');
         const emptyEl = document.getElementById('historyEmpty');
         if (!listEl || !emptyEl) return;
 
         try {
-            const items = await fetchAuthoritativeHistory();
+            const items = (useCacheOnly && Array.isArray(cachedHistoryItems))
+                ? cachedHistoryItems
+                : await fetchAuthoritativeHistory();
+            cachedHistoryItems = items;
             listEl.innerHTML = '';
             if (!items.length) {
                 emptyEl.style.display = 'block';
