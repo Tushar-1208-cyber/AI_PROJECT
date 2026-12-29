@@ -649,3 +649,23 @@ def test_analyze_local_only_without_gemini_marks_unverified(tmp_path, monkeypatc
     assert "verification_notice" in body
     assert "असत्यापित" in body["translations"]["hi"]["description"]
     assert "Unverified" in body["translations"]["en"]["description"]
+
+
+def test_single_service_serves_frontend_and_blocks_sensitive_paths(tmp_path):
+    app = create_app({"TESTING": True, "SKIP_MODEL_LOAD": True, "DATA_DIR": str(tmp_path)})
+    client = app.test_client()
+
+    res_index = client.get("/")
+    assert res_index.status_code == 200
+    assert b"AgriPest" in res_index.data
+
+    res_cfg = client.get("/config.js")
+    assert res_cfg.status_code == 200
+    assert b"AGRIPEST_CONFIG" in res_cfg.data
+
+    res_asset = client.get("/assets/ladybug.jpg")
+    assert res_asset.status_code == 200
+
+    assert client.get("/backend/app.py").status_code == 404
+    assert client.get("/.env").status_code == 404
+    assert client.get("/../.env").status_code == 404
