@@ -11,6 +11,8 @@
         (typeof window !== 'undefined' && window.AGRIPEST_API_BASE_URL) ||
         null;
 
+    const PRODUCTION_BACKEND_URL = 'https://tushargupta1234-agripest-api.hf.space';
+
     const isLocalHost =
         typeof window !== 'undefined' &&
         window.location &&
@@ -20,7 +22,7 @@
         typeof window !== 'undefined' && window.location
             ? (isLocalHost
                 ? (window.location.port === '5000' ? window.location.origin : 'http://localhost:5000')
-                : window.location.origin)
+                : PRODUCTION_BACKEND_URL)
             : 'http://localhost:5000';
 
     const API_BASE_URL = (overrideUrl || defaultApiUrl).replace(/\/+$/, '');
