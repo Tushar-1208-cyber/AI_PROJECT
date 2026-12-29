@@ -71,4 +71,4 @@ with gr.Blocks(title="AgriPest API") as demo:
     probe_btn.click(_zerogpu_keepalive, outputs=status_box)
 
 if __name__ == "__main__":
-    demo.launch(server_name="0.0.0.0")
+    demo.launch(server_name="0.0.0.0", ssr_mode=False)
