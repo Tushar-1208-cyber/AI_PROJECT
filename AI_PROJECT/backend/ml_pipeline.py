@@ -3,8 +3,10 @@
 import base64
 import binascii
 import io
+import json
 import logging
-from typing import Any, Dict, List, Optional, Tuple
+import os
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import numpy as np
 from PIL import Image, ImageOps, UnidentifiedImageError
@@ -78,6 +80,43 @@ def validate_and_load_image(image_bytes: bytes) -> Image.Image:
         raise ImageValidationError("Invalid or corrupted image file.", 400) from exc
 
 
+def load_class_names(mapping_path: str, expected_classes: Optional[List[str]] = None) -> List[str]:
+    """Load and validate class-index mapping from JSON."""
+    if not mapping_path or not os.path.isfile(mapping_path):
+        if expected_classes:
+            return sorted(expected_classes)
+        raise FileNotFoundError(f"Class mapping file not found: {mapping_path}")
+
+    with open(mapping_path, "r", encoding="utf-8") as fh:
+        loaded = json.load(fh)
+
+    if not isinstance(loaded, list) or not all(isinstance(c, str) and c.strip() for c in loaded):
+        raise ValueError("class_names.json must be a JSON array of non-empty class name strings.")
+
+    cleaned = [c.strip() for c in loaded]
+    if len(set(cleaned)) != len(cleaned):
+        raise ValueError("class_names.json contains duplicate class names.")
+
+    if expected_classes is not None:
+        if len(cleaned) != len(expected_classes) or set(cleaned) != set(expected_classes):
+            raise ValueError(
+                f"class_names.json classes {cleaned} do not match expected metadata classes {expected_classes}."
+            )
+    return cleaned
+
+
+def _iter_layers_recursive(model: Any, parent_name: Optional[str] = None) -> Iterable[Tuple[Any, Optional[str]]]:
+    """Yield (layer, parent_layer_name) across top-level and nested Keras sub-models safely."""
+    layers = getattr(model, "layers", None)
+    if not isinstance(layers, (list, tuple)):
+        return
+    for layer in layers:
+        yield layer, parent_name
+        sublayers = getattr(layer, "layers", None)
+        if isinstance(sublayers, (list, tuple)) and sublayers:
+            yield from _iter_layers_recursive(layer, parent_name=getattr(layer, "name", parent_name))
+
+
 def inspect_model_capabilities(model: Any, expected_classes: List[str]) -> Dict[str, Any]:
     """Inspect loaded Keras model architecture to verify input/output shapes and internal preprocessing."""
     input_shape = tuple(model.input_shape) if getattr(model, "input_shape", None) else None
@@ -91,15 +130,17 @@ def inspect_model_capabilities(model: Any, expected_classes: List[str]) -> Dict[
     last_cfg = last_layer.get_config() if last_layer else {}
     last_activation = str(last_cfg.get("activation", "unknown"))
 
-    # Check if model already contains Rescaling / Normalization layers (like EfficientNetB0 in Keras 3)
+    # Check if model (or a nested backbone such as EfficientNetB0) already contains Rescaling
     has_internal_rescaling = False
     last_conv_layer_name: Optional[str] = None
-    for layer in getattr(model, "layers", []):
+    last_conv_parent_name: Optional[str] = None
+    for layer, parent_name in _iter_layers_recursive(model):
         cls_name = type(layer).__name__
         if cls_name == "Rescaling":
             has_internal_rescaling = True
-        if "Conv2D" in cls_name or layer.name == "top_activation":
+        if "Conv2D" in cls_name or getattr(layer, "name", None) == "top_activation":
             last_conv_layer_name = layer.name
+            last_conv_parent_name = parent_name
 
     is_binary = output_units == 1
     multiclass_ready = (output_units == len(expected_classes)) and (not is_binary)
@@ -123,6 +164,7 @@ def inspect_model_capabilities(model: Any, expected_classes: List[str]) -> Dict[
         "last_activation": last_activation,
         "has_internal_rescaling": has_internal_rescaling,
         "last_conv_layer": last_conv_layer_name,
+        "last_conv_parent": last_conv_parent_name,
         "is_binary_model": is_binary,
         "multiclass_ready": multiclass_ready,
         "mismatch_reason": mismatch_reason,
@@ -229,14 +271,35 @@ def generate_gradcam_overlay_base64(
             target_size=target_size,
             has_internal_rescaling=bool(capabilities["has_internal_rescaling"]),
         )
-        grad_model = tf.keras.models.Model(
-            inputs=model.inputs,
-            outputs=[model.get_layer(conv_layer_name).output, model.output],
-        )
+        parent_name = capabilities.get("last_conv_parent")
+        if parent_name:
+            backbone = model.get_layer(parent_name)
+            grad_backbone = tf.keras.models.Model(
+                inputs=backbone.inputs,
+                outputs=[backbone.get_layer(conv_layer_name).output, backbone.output],
+            )
+            backbone_idx = next(
+                (i for i, lyr in enumerate(model.layers) if lyr.name == parent_name),
+                None,
+            )
+            if backbone_idx is None:
+                return None
+            head_layers = model.layers[backbone_idx + 1 :]
 
-        with tf.GradientTape() as tape:
-            conv_outputs, predictions = grad_model(tf.cast(batch, tf.float32))
-            loss = predictions[:, class_index]
+            with tf.GradientTape() as tape:
+                x_in = tf.cast(batch, tf.float32)
+                conv_outputs, x_feat = grad_backbone(x_in, training=False)
+                for head_lyr in head_layers:
+                    x_feat = head_lyr(x_feat, training=False)
+                loss = x_feat[:, class_index]
+        else:
+            grad_model = tf.keras.models.Model(
+                inputs=model.inputs,
+                outputs=[model.get_layer(conv_layer_name).output, model.output],
+            )
+            with tf.GradientTape() as tape:
+                conv_outputs, predictions = grad_model(tf.cast(batch, tf.float32))
+                loss = predictions[:, class_index]
 
         grads = tape.gradient(loss, conv_outputs)
         if grads is None:
