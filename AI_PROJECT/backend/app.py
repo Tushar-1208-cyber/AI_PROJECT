@@ -150,6 +150,20 @@ def _load_keras_model(
 
                 vs_cls.__init__ = _compat_vs_init
 
+        bn_cls = getattr(getattr(keras, "layers", None), "BatchNormalization", None)
+        if bn_cls is not None:
+            bn_sig = inspect.signature(bn_cls.__init__)
+            if "renorm" not in bn_sig.parameters:
+                orig_bn_init = bn_cls.__init__
+
+                def _compat_bn_init(self, *args, **kwargs):
+                    kwargs.pop("renorm", None)
+                    kwargs.pop("renorm_clipping", None)
+                    kwargs.pop("renorm_momentum", None)
+                    return orig_bn_init(self, *args, **kwargs)
+
+                bn_cls.__init__ = _compat_bn_init
+
         loaded = keras.models.load_model(model_path, compile=False)
         caps = inspect_model_capabilities(loaded, expected_classes)
         logger.info("Loaded model from %s | capabilities=%s", model_path, caps)
