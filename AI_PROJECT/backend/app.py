@@ -513,6 +513,7 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
                             )
                             if g_res.get("is_insect") is False:
                                 g_res["verification_status"] = "verified_non_insect"
+                                g_res["is_verified_insect"] = False
                                 g_res["is_uncertain"] = False
                                 g_res["top_predictions"] = []
                                 g_res["model_type"] = "hybrid_efficientnetb0_gemini_verified"
@@ -532,14 +533,34 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
                     cls_name = pred["raw_top_class"]
                     meta_en = get_insect_metadata(cls_name, "en", opts.get("crop"), opts.get("plant_part"))
                     meta_hi = get_insect_metadata(cls_name, "hi", opts.get("crop"), opts.get("plant_part"))
+                    if not gemini_verified:
+                        unverified_en = (
+                            "Unverified local CNN match (Gemini non-insect verification unavailable; "
+                            "non-insect images cannot be ruled out)."
+                        )
+                        unverified_hi = (
+                            "असत्यापित लोकल CNN मिलान (Gemini गैर-कीट सत्यापन उपलब्ध नहीं है; "
+                            "गैर-कीट छवियों की संभावना से इंकार नहीं किया जा सकता)।"
+                        )
+                        meta_en = {
+                            **meta_en,
+                            "verification_notice": unverified_en,
+                            "description": f"{unverified_en} {meta_en.get('description', '')}".strip(),
+                        }
+                        meta_hi = {
+                            **meta_hi,
+                            "verification_notice": unverified_hi,
+                            "description": f"{unverified_hi} {meta_hi.get('description', '')}".strip(),
+                        }
                     active_meta = meta_hi if lang == "hi" else meta_en
                     return _persist_and_return(
                         {
                             "success": True,
                             "is_uncertain": False,
                             "is_insect": True,
+                            "is_verified_insect": gemini_verified,
                             "verification_status": (
-                                "recognized_insect" if gemini_verified else "recognized_insect_local_only"
+                                "recognized_insect" if gemini_verified else "unverified_local_prediction"
                             ),
                             "gemini_verified": gemini_verified,
                             "class_key": cls_name,
