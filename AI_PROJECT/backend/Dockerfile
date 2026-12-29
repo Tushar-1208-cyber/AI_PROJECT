@@ -4,7 +4,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     FLASK_DEBUG=false \
     PORT=5000 \
-    MODEL_PATH=/app/best_efficientnetb0.h5
+    MODEL_PATH=/app/best_efficientnetb0_multiclass_candidate.keras
 
 WORKDIR /app/backend
 
@@ -20,6 +20,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY AI_PROJECT/backend/ /app/backend/
 COPY AI_PROJECT/best_efficientnetb0.h5 /app/best_efficientnetb0.h5
+COPY AI_PROJECT/best_efficientnetb0_multiclass_candidate.keras /app/best_efficientnetb0_multiclass_candidate.keras
 
 EXPOSE 5000
 
