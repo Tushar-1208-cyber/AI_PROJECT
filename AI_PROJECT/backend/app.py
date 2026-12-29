@@ -137,18 +137,21 @@ def _load_keras_model(
         import inspect
         import keras
 
-        vs_cls = getattr(getattr(keras, "initializers", None), "VarianceScaling", None)
-        if vs_cls is not None:
-            sig = inspect.signature(vs_cls.__init__)
-            if "input_axes" not in sig.parameters:
-                orig_vs_init = vs_cls.__init__
+        for init_name in ("VarianceScaling", "GlorotUniform", "GlorotNormal", "HeNormal", "HeUniform"):
+            init_cls = getattr(getattr(keras, "initializers", None), init_name, None)
+            if init_cls is not None:
+                sig = inspect.signature(init_cls.__init__)
+                if "input_axes" not in sig.parameters:
+                    orig_init = init_cls.__init__
 
-                def _compat_vs_init(self, *args, **kwargs):
-                    kwargs.pop("input_axes", None)
-                    kwargs.pop("output_axes", None)
-                    return orig_vs_init(self, *args, **kwargs)
+                    def _make_compat_init(fn):
+                        def _compat_init(self, *args, **kwargs):
+                            kwargs.pop("input_axes", None)
+                            kwargs.pop("output_axes", None)
+                            return fn(self, *args, **kwargs)
+                        return _compat_init
 
-                vs_cls.__init__ = _compat_vs_init
+                    init_cls.__init__ = _make_compat_init(orig_init)
 
         bn_cls = getattr(getattr(keras, "layers", None), "BatchNormalization", None)
         if bn_cls is not None:
