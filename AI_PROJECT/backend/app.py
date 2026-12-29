@@ -20,6 +20,7 @@ from ml_pipeline import (
     decode_base64_image,
     generate_gradcam_overlay_base64,
     inspect_model_capabilities,
+    load_class_names,
     predict_multiclass,
     validate_and_load_image,
 )
@@ -32,7 +33,15 @@ logging.basicConfig(
 logger = logging.getLogger("agripest.backend")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_MODEL_PATH = os.path.normpath(os.path.join(BASE_DIR, "..", "best_efficientnetb0.h5"))
+DEFAULT_CLASS_NAMES_PATH = os.path.join(BASE_DIR, "class_names.json")
+MODEL_CLASS_NAMES = load_class_names(DEFAULT_CLASS_NAMES_PATH, CLASS_NAMES)
+DEFAULT_CANDIDATE_MODEL_PATH = os.path.normpath(
+    os.path.join(BASE_DIR, "..", "best_efficientnetb0_multiclass_candidate.keras")
+)
+DEFAULT_LEGACY_MODEL_PATH = os.path.normpath(os.path.join(BASE_DIR, "..", "best_efficientnetb0.h5"))
+DEFAULT_MODEL_PATH = (
+    DEFAULT_CANDIDATE_MODEL_PATH if os.path.isfile(DEFAULT_CANDIDATE_MODEL_PATH) else DEFAULT_LEGACY_MODEL_PATH
+)
 
 
 def _load_dotenv_if_present() -> None:
@@ -89,18 +98,21 @@ class ModelCapabilityError(ValueError):
     """Raised when the loaded model architecture does not support the requested task."""
 
 
-def _load_keras_model(model_path: str) -> Tuple[Optional[Any], Optional[Dict[str, Any]], Optional[str]]:
+def _load_keras_model(
+    model_path: str, class_names: Optional[list] = None
+) -> Tuple[Optional[Any], Optional[Dict[str, Any]], Optional[str]]:
     """Load Keras model and inspect its architecture/capabilities."""
+    expected_classes = class_names or MODEL_CLASS_NAMES
     if not model_path or not os.path.exists(model_path):
-        msg = f"Model file not found at {model_path}"
-        logger.warning(msg)
+        msg = f"Model file not found at {os.path.basename(model_path or '')}"
+        logger.warning("Model file not found at %s", model_path)
         return None, None, msg
 
     try:
         import keras
 
         loaded = keras.models.load_model(model_path, compile=False)
-        caps = inspect_model_capabilities(loaded, CLASS_NAMES)
+        caps = inspect_model_capabilities(loaded, expected_classes)
         logger.info("Loaded model from %s | capabilities=%s", model_path, caps)
         if not caps.get("multiclass_ready"):
             logger.warning("Model capability mismatch: %s", caps.get("mismatch_reason"))
@@ -178,9 +190,15 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
     app.config["MAX_CONTENT_LENGTH"] = max_upload_mb * 1024 * 1024
     app.config["MODEL_PATH"] = os.environ.get("MODEL_PATH", DEFAULT_MODEL_PATH)
     app.config["CONFIDENCE_THRESHOLD"] = float(os.environ.get("CONFIDENCE_THRESHOLD", "0.60"))
+    app.config["VERIFY_NON_INSECT_WITH_GEMINI"] = (
+        os.environ.get("VERIFY_NON_INSECT_WITH_GEMINI", "true").lower() == "true"
+    )
+    app.config["CLASS_NAMES"] = MODEL_CLASS_NAMES
 
     if test_config:
         app.config.update(test_config)
+
+    active_class_names = list(app.config["CLASS_NAMES"])
 
     raw_origins = os.environ.get(
         "CORS_ORIGINS",
@@ -196,15 +214,16 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
         model, capabilities, load_error = None, None, "Model loading skipped by configuration."
     elif "PRELOADED_MODEL" in app.config:
         model = app.config["PRELOADED_MODEL"]
-        capabilities = inspect_model_capabilities(model, CLASS_NAMES) if model is not None else None
+        capabilities = inspect_model_capabilities(model, active_class_names) if model is not None else None
         load_error = None if model is not None else "No model loaded."
     else:
-        model, capabilities, load_error = _load_keras_model(app.config["MODEL_PATH"])
+        model, capabilities, load_error = _load_keras_model(app.config["MODEL_PATH"], active_class_names)
 
     app.extensions["ml_state"] = {
         "model": model,
         "capabilities": capabilities,
         "load_error": load_error,
+        "class_names": active_class_names,
     }
     store = PersistentStore(
         data_dir=app.config.get("DATA_DIR"),
@@ -225,21 +244,25 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
     def _handle_too_large(_err):
         return jsonify({"error": "Payload too large", "message": f"Maximum upload size is {max_upload_mb} MB."}), 413
 
+    def _is_gemini_configured() -> bool:
+        gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        return bool(gemini_key and gemini_key != "YOUR_GEMINI_API_KEY_HERE")
+
     @app.route("/health", methods=["GET"])
     def health():
         state = app.extensions["ml_state"]
         caps = state["capabilities"] or {}
-        gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
-        gemini_configured = bool(gemini_key and gemini_key != "YOUR_GEMINI_API_KEY_HERE")
+        gemini_configured = _is_gemini_configured()
         return jsonify(
             {
                 "status": "healthy",
                 "model_loaded": state["model"] is not None,
+                "model_file": os.path.basename(app.config["MODEL_PATH"]) if app.config.get("MODEL_PATH") else None,
                 "multiclass_ready": bool(caps.get("multiclass_ready", False)),
                 "model_capabilities": caps if state["model"] is not None else None,
                 "model_error": state["load_error"] if state["model"] is None else caps.get("mismatch_reason"),
                 "gemini_configured": gemini_configured,
-                "supported_classes": CLASS_NAMES,
+                "supported_classes": state["class_names"],
             }
         ), 200
 
@@ -247,8 +270,7 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
     def ready():
         state = app.extensions["ml_state"]
         caps = state["capabilities"] or {}
-        gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
-        gemini_configured = bool(gemini_key and gemini_key != "YOUR_GEMINI_API_KEY_HERE")
+        gemini_configured = _is_gemini_configured()
         is_ready = bool(caps.get("multiclass_ready")) or gemini_configured
         code = 200 if is_ready else 503
         return jsonify(
@@ -262,12 +284,14 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
     @app.route("/metadata", methods=["GET"])
     def metadata():
         lang = "hi" if request.args.get("lang") == "hi" else "en"
-        return jsonify({"classes": CLASS_NAMES, "metadata": {c: INSECT_METADATA[c][lang] for c in CLASS_NAMES}}), 200
+        cnames = app.extensions["ml_state"]["class_names"]
+        return jsonify({"classes": cnames, "metadata": {c: INSECT_METADATA[c][lang] for c in cnames}}), 200
 
     def _run_local_prediction(image: Image.Image, lang: str, opts: Dict[str, Any]) -> Dict[str, Any]:
         state = app.extensions["ml_state"]
         mdl = state["model"]
         caps = state["capabilities"]
+        cnames = state["class_names"]
         if mdl is None or caps is None:
             raise RuntimeError("MODEL_UNAVAILABLE")
         if not caps.get("multiclass_ready"):
@@ -277,15 +301,77 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
             mdl,
             image,
             caps,
-            CLASS_NAMES,
+            cnames,
             confidence_threshold=app.config["CONFIDENCE_THRESHOLD"],
         )
         gradcam_uri = None
         if opts.get("include_gradcam") and not pred["is_uncertain"]:
-            cls_idx = CLASS_NAMES.index(pred["raw_top_class"])
+            cls_idx = cnames.index(pred["raw_top_class"])
             gradcam_uri = generate_gradcam_overlay_base64(mdl, image, caps, cls_idx)
 
         return {"prediction": pred, "gradcam_overlay": gradcam_uri}
+
+    def _build_uncertain_payload(
+        lang: str,
+        pred: Dict[str, Any],
+        verification_status: str = "uncertain",
+        verification_failed: bool = False,
+    ) -> Dict[str, Any]:
+        en_block = {
+            "name": "Uncertain Identification (Verification Unavailable)"
+            if verification_failed
+            else "Unknown / Uncertain Image",
+            "scientific": "N/A",
+            "family": "N/A",
+            "habitat": "N/A",
+            "harmful": "Uncertain / N/A",
+            "status_code": "unknown",
+            "recommendation": (
+                "Automatic insect verification is temporarily unavailable. Please retry in a moment."
+                if verification_failed
+                else "Confidence is too low or the image is out-of-distribution. Please capture a clearer close-up of the insect."
+            ),
+            "prevention": "",
+            "description": (
+                "Local prediction could not be verified as an insect because the verification service failed."
+                if verification_failed
+                else "The image does not match any supported insect class with sufficient confidence."
+            ),
+        }
+        hi_block = {
+            "name": "अनिश्चित पहचान (सत्यापन उपलब्ध नहीं)"
+            if verification_failed
+            else "अज्ञात / अनिश्चित छवि",
+            "scientific": "N/A",
+            "family": "N/A",
+            "habitat": "N/A",
+            "harmful": "अनिश्चित / लागू नहीं",
+            "status_code": "unknown",
+            "recommendation": (
+                "स्वचालित कीट सत्यापन सेवा अस्थायी रूप से अनुपलब्ध है। कृपया थोड़ी देर बाद पुनः प्रयास करें।"
+                if verification_failed
+                else "मॉडल को इस छवि पर पर्याप्त विश्वास नहीं है। कृपया कीट की स्पष्ट, नजदीकी फोटो लें।"
+            ),
+            "prevention": "",
+            "description": (
+                "सत्यापन सेवा विफल होने के कारण इस छवि की कीट के रूप में पुष्टि नहीं हो सकी।"
+                if verification_failed
+                else "छवि किसी ज्ञात कीट वर्ग से स्पष्ट रूप से मेल नहीं खाती।"
+            ),
+        }
+        active = hi_block if lang == "hi" else en_block
+        return {
+            "success": True,
+            "is_uncertain": True,
+            "is_insect": False,
+            "verification_status": verification_status,
+            **active,
+            "translations": {"en": en_block, "hi": hi_block},
+            "confidence": pred["confidence"],
+            "top_predictions": pred["top_predictions"],
+            "normalized_entropy": pred["normalized_entropy"],
+            "model_type": "custom_efficientnetb0",
+        }
 
     @app.route("/predict", methods=["POST"])
     def predict():
@@ -326,33 +412,7 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
             pred = res["prediction"]
 
             if pred["is_uncertain"]:
-                return jsonify(
-                    {
-                        "success": True,
-                        "is_uncertain": True,
-                        "is_insect": False,
-                        "name": "अज्ञात / अनिश्चित छवि" if lang == "hi" else "Unknown / Uncertain Image",
-                        "scientific": "N/A",
-                        "family": "N/A",
-                        "habitat": "N/A",
-                        "harmful": "अनिश्चित" if lang == "hi" else "Uncertain",
-                        "recommendation": (
-                            "मॉडल को इस छवि पर पर्याप्त विश्वास नहीं है। कृपया कीट की स्पष्ट, नजदीकी फोटो लें।"
-                            if lang == "hi"
-                            else "Confidence is too low or image is out-of-distribution. Please capture a clearer close-up of the insect."
-                        ),
-                        "prevention": "",
-                        "description": (
-                            "छवि किसी ज्ञात कीट वर्ग से स्पष्ट रूप से मेल नहीं खाती।"
-                            if lang == "hi"
-                            else "The image does not match any supported insect class with sufficient confidence."
-                        ),
-                        "confidence": pred["confidence"],
-                        "top_predictions": pred["top_predictions"],
-                        "normalized_entropy": pred["normalized_entropy"],
-                        "model_type": "custom_efficientnetb0",
-                    }
-                ), 200
+                return jsonify(_build_uncertain_payload(lang, pred, verification_status="uncertain")), 200
 
             cls_name = pred["raw_top_class"]
             meta_en = get_insect_metadata(cls_name, "en", opts.get("crop"), opts.get("plant_part"))
@@ -419,54 +479,103 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
             if state["model"] is not None and caps.get("multiclass_ready"):
                 res = _run_local_prediction(image, lang, opts)
                 pred = res["prediction"]
-                if pred["is_uncertain"]:
-                    return jsonify(
+                jpeg_bytes = _image_to_jpeg_bytes(image)
+                import base64 as _b64
+
+                gemini_configured = _is_gemini_configured()
+                verify_non_insect = bool(app.config.get("VERIFY_NON_INSECT_WITH_GEMINI", True))
+
+                def _persist_and_return(payload: Dict[str, Any]) -> Tuple[Response, int]:
+                    try:
+                        saved = store.save_identification(
+                            result=payload,
+                            image_bytes=jpeg_bytes,
+                            image_format="JPEG",
+                            crop=opts.get("crop"),
+                            plant_part=opts.get("plant_part"),
+                            lang=lang,
+                        )
+                        payload["record_id"] = saved["id"]
+                        payload["image_url"] = saved["image_url"]
+                    except StorageError as exc:
+                        logger.warning("Could not persist /analyze record: %s", exc)
+                    return jsonify(payload), 200
+
+                if not pred["is_uncertain"]:
+                    gemini_verified = False
+                    if gemini_configured and verify_non_insect:
+                        try:
+                            g_res = identify_with_gemini(
+                                _b64.b64encode(jpeg_bytes).decode("ascii"),
+                                lang=lang,
+                                crop=opts.get("crop"),
+                                plant_part=opts.get("plant_part"),
+                            )
+                            if g_res.get("is_insect") is False:
+                                g_res["verification_status"] = "verified_non_insect"
+                                g_res["is_uncertain"] = False
+                                g_res["top_predictions"] = []
+                                g_res["model_type"] = "hybrid_efficientnetb0_gemini_verified"
+                                return _persist_and_return({"success": True, **g_res})
+                            gemini_verified = True
+                        except GeminiServiceError as exc:
+                            logger.warning("Gemini verification failed on confident prediction: %s", exc)
+                            return _persist_and_return(
+                                _build_uncertain_payload(
+                                    lang,
+                                    pred,
+                                    verification_status="uncertain_verification_failed",
+                                    verification_failed=True,
+                                )
+                            )
+
+                    cls_name = pred["raw_top_class"]
+                    meta_en = get_insect_metadata(cls_name, "en", opts.get("crop"), opts.get("plant_part"))
+                    meta_hi = get_insect_metadata(cls_name, "hi", opts.get("crop"), opts.get("plant_part"))
+                    active_meta = meta_hi if lang == "hi" else meta_en
+                    return _persist_and_return(
                         {
                             "success": True,
-                            "is_uncertain": True,
-                            "is_insect": False,
-                            "name": "अज्ञात / अनिश्चित छवि" if lang == "hi" else "Unknown / Uncertain Image",
-                            "scientific": "N/A",
-                            "family": "N/A",
-                            "habitat": "N/A",
-                            "harmful": "अनिश्चित" if lang == "hi" else "Uncertain",
-                            "recommendation": (
-                                "छवि स्पष्ट नहीं है या यह ज्ञात कीट नहीं है। कृपया स्पष्ट फोटो के साथ पुनः प्रयास करें।"
-                                if lang == "hi"
-                                else "Confidence is too low or image is unrelated. Please try again with a clearer insect photo."
+                            "is_uncertain": False,
+                            "is_insect": True,
+                            "verification_status": (
+                                "recognized_insect" if gemini_verified else "recognized_insect_local_only"
                             ),
-                            "prevention": "",
-                            "description": (
-                                "पर्याप्त विश्वास के साथ किसी कीट की पहचान नहीं हो सकी।"
-                                if lang == "hi"
-                                else "Could not confidently match this image to any supported insect class."
-                            ),
+                            "gemini_verified": gemini_verified,
+                            "class_key": cls_name,
+                            **active_meta,
+                            "translations": {"en": meta_en, "hi": meta_hi},
                             "confidence": pred["confidence"],
                             "top_predictions": pred["top_predictions"],
                             "normalized_entropy": pred["normalized_entropy"],
+                            "gradcam_overlay": res["gradcam_overlay"],
                             "model_type": "custom_efficientnetb0",
                         }
-                    ), 200
+                    )
 
-                cls_name = pred["raw_top_class"]
-                meta_en = get_insect_metadata(cls_name, "en", opts.get("crop"), opts.get("plant_part"))
-                meta_hi = get_insect_metadata(cls_name, "hi", opts.get("crop"), opts.get("plant_part"))
-                active_meta = meta_hi if lang == "hi" else meta_en
-                return jsonify(
-                    {
-                        "success": True,
-                        "is_uncertain": False,
-                        "is_insect": True,
-                        "class_key": cls_name,
-                        **active_meta,
-                        "translations": {"en": meta_en, "hi": meta_hi},
-                        "confidence": pred["confidence"],
-                        "top_predictions": pred["top_predictions"],
-                        "normalized_entropy": pred["normalized_entropy"],
-                        "gradcam_overlay": res["gradcam_overlay"],
-                        "model_type": "custom_efficientnetb0",
-                    }
-                ), 200
+                # Local prediction is uncertain / low-confidence -> verify/fallback via Gemini if configured
+                if gemini_configured:
+                    try:
+                        g_res = identify_with_gemini(
+                            _b64.b64encode(jpeg_bytes).decode("ascii"),
+                            lang=lang,
+                            crop=opts.get("crop"),
+                            plant_part=opts.get("plant_part"),
+                        )
+                        if g_res.get("is_insect") is False:
+                            g_res["verification_status"] = "verified_non_insect"
+                            g_res["is_uncertain"] = False
+                            g_res["top_predictions"] = []
+                            g_res["model_type"] = "hybrid_efficientnetb0_gemini_verified"
+                        else:
+                            g_res["verification_status"] = "gemini_fallback_from_uncertain"
+                            g_res["local_model_uncertain"] = True
+                            g_res["top_predictions"] = pred["top_predictions"]
+                        return _persist_and_return({"success": True, **g_res})
+                    except GeminiServiceError as exc:
+                        logger.warning("Gemini fallback failed on uncertain prediction: %s", exc)
+
+                return _persist_and_return(_build_uncertain_payload(lang, pred, verification_status="uncertain"))
 
             # Local model is missing or binary-only; use server-side Gemini Vision API
             jpeg_bytes = _image_to_jpeg_bytes(image)
