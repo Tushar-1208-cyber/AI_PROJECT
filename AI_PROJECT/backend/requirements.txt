@@ -8,4 +8,5 @@ requests==2.33.1
 waitress>=3.0.0
 gunicorn>=21.2.0; platform_system != "Windows"
 psycopg2-binary>=2.9.9
+a2wsgi>=1.10.0
 pytest>=8.0.0
