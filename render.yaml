@@ -1,0 +1,36 @@
+services:
+  - type: web
+    name: agripest-web
+    runtime: python
+    plan: standard
+    pythonVersion: "3.11.7"
+    buildCommand: pip install --no-cache-dir -r AI_PROJECT/backend/requirements.txt
+    startCommand: gunicorn --chdir AI_PROJECT/backend --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 120 app:app
+    healthCheckPath: /health
+    disk:
+      name: agripest-data
+      mountPath: /var/data
+      sizeGB: 2
+    envVars:
+      - key: FLASK_DEBUG
+        value: "false"
+      - key: SERVE_FRONTEND
+        value: "true"
+      - key: MODEL_PATH
+        value: /var/data/models/best_efficientnetb0_multiclass_candidate.keras
+      - key: AGRIPEST_DATA_DIR
+        value: /var/data/agripest
+      - key: CONFIDENCE_THRESHOLD
+        value: "0.60"
+      - key: VERIFY_NON_INSECT_WITH_GEMINI
+        value: "true"
+      - key: MAX_UPLOAD_MB
+        value: "10"
+      - key: RATE_LIMIT_PER_MINUTE
+        value: "60"
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: MODEL_DOWNLOAD_URL
+        sync: false
