@@ -19,6 +19,7 @@ AI_PROJECT/backend/venv/
 Thumbs.db
 .vscode/
 *.log
+.vercel/
 
 # Training artifacts / temporary outputs
 artifacts/
