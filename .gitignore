@@ -23,6 +23,7 @@ Thumbs.db
 # Training artifacts / temporary outputs
 artifacts/
 *.tmp
+*.keras
 
 # Persistent user data, SQLite databases, uploads, and backups
 data/
