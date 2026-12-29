@@ -1,0 +1,92 @@
+name: Deploy Backend to Hugging Face Space
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "AI_PROJECT/backend/app.py"
+      - "AI_PROJECT/backend/app_hf.py"
+      - "AI_PROJECT/backend/ml_pipeline.py"
+      - "AI_PROJECT/backend/gemini_service.py"
+      - "AI_PROJECT/backend/insect_metadata.py"
+      - "AI_PROJECT/backend/storage.py"
+      - "AI_PROJECT/backend/class_names.json"
+      - "AI_PROJECT/backend/requirements.txt"
+      - ".github/workflows/deploy-hf-space.yml"
+
+jobs:
+  sync-to-hf-space:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install huggingface_hub
+        run: pip install --no-cache-dir "huggingface_hub>=0.26.0"
+
+      - name: Stage Space files (no secrets, no model weights)
+        run: |
+          python - << 'PY'
+          import os, shutil, textwrap
+          os.makedirs("/tmp/hf_space", exist_ok=True)
+          with open("/tmp/hf_space/README.md", "w", encoding="utf-8") as f:
+              f.write(textwrap.dedent("""\
+                  ---
+                  title: AgriPest API
+                  emoji: 🌿
+                  colorFrom: green
+                  colorTo: green
+                  sdk: gradio
+                  sdk_version: 6.34.0
+                  python_version: '3.11'
+                  app_file: app_hf.py
+                  pinned: false
+                  ---
+
+                  # AgriPest 10-Class Pest Detection Backend
+              """))
+          for fn in ("app.py", "app_hf.py", "ml_pipeline.py", "gemini_service.py", "insect_metadata.py", "storage.py", "class_names.json"):
+              shutil.copy2(f"AI_PROJECT/backend/{fn}", f"/tmp/hf_space/{fn}")
+          with open("/tmp/hf_space/requirements.txt", "w", encoding="utf-8") as f:
+              f.write(textwrap.dedent("""\
+                  flask==3.0.0
+                  flask-cors==4.0.0
+                  tensorflow==2.16.1
+                  keras>=3.3.0,<3.17.0
+                  numpy>=1.24.3,<2.0.0
+                  Pillow==10.1.0
+                  requests==2.33.1
+                  waitress>=3.0.0
+                  gunicorn>=21.2.0; platform_system != "Windows"
+                  psycopg2-binary>=2.9.9
+                  a2wsgi>=1.10.0
+              """))
+          PY
+
+      - name: Push backend files to Hugging Face Space
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python - << 'PY'
+          import os
+          from huggingface_hub import HfApi
+
+          token = os.environ.get("HF_TOKEN", "").strip()
+          if not token:
+              raise SystemExit("HF_TOKEN secret is not configured in GitHub repository secrets.")
+
+          api = HfApi(token=token)
+          api.upload_folder(
+              folder_path="/tmp/hf_space",
+              repo_id="tushargupta1234/agripest-api",
+              repo_type="space",
+              commit_message=f"Sync backend from GitHub commit {os.environ.get('GITHUB_SHA', '')[:7]}",
+          )
+          print("Synced backend to tushargupta1234/agripest-api successfully.")
+          PY
