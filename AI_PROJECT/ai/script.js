@@ -726,14 +726,40 @@
         if (lang !== 'hi' || !data) {
             return data || {};
         }
+        const LEGACY_HI_GROUP_KEYWORDS = [
+            ['ladybird', 'लेडीबर्ड'],
+            ['ladybug', 'लेडीबग'],
+            ['caterpillar', 'इल्ली'],
+            ['armyworm', 'इल्ली'],
+            ['aphid', 'एफिड'],
+            ['beetle', 'भृंग'],
+            ['grasshopper', 'टिड्डा'],
+            ['butterfly', 'तितली'],
+            ['moth', 'पतंगा'],
+            ['spider', 'मकड़ी'],
+            ['ant', 'चींटी'],
+            ['bee', 'मधुमक्खी']
+        ];
         const mapTerm = (val) => {
             if (!val) return val;
             const key = String(val).trim().toLowerCase();
             return LEGACY_HI_TERMS[key] || val;
         };
+        const mapLegacyName = (val) => {
+            if (!val) return val;
+            const raw = String(val).trim();
+            const key = raw.toLowerCase();
+            if (LEGACY_HI_TERMS[key]) return LEGACY_HI_TERMS[key];
+            for (const [kw, hiLabel] of LEGACY_HI_GROUP_KEYWORDS) {
+                if (new RegExp(`\\b${kw}\\b`, 'i').test(raw)) {
+                    return `${hiLabel} (${raw})`;
+                }
+            }
+            return raw;
+        };
         return {
             ...data,
-            name: mapTerm(data.name),
+            name: mapLegacyName(data.name),
             harmful: mapTerm(data.harmful),
             family: mapTerm(data.family),
             habitat: mapTerm(data.habitat),
