@@ -27,6 +27,12 @@ fastapi_app.mount("/", WSGIMiddleware(flask_app))
 app = fastapi_app
 
 if __name__ == "__main__":
+    import socket
+
     port = int(os.environ.get("GRADIO_SERVER_PORT") or os.environ.get("PORT") or "7860")
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        if sock.connect_ex(("127.0.0.1", port)) == 0:
+            print(f"WARNING: port {port} already bound; checking fallback 7861", flush=True)
+            port = 7861
     print(f"Starting AgriPest HF Space on port={port} (GRADIO_SERVER_PORT={os.environ.get('GRADIO_SERVER_PORT')}, PORT={os.environ.get('PORT')})", flush=True)
     uvicorn.run(fastapi_app, host="0.0.0.0", port=port)
