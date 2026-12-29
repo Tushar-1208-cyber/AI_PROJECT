@@ -164,6 +164,18 @@ def _load_keras_model(
 
                 bn_cls.__init__ = _compat_bn_init
 
+        dense_cls = getattr(getattr(keras, "layers", None), "Dense", None)
+        if dense_cls is not None:
+            dense_sig = inspect.signature(dense_cls.__init__)
+            if "quantization_config" not in dense_sig.parameters:
+                orig_dense_init = dense_cls.__init__
+
+                def _compat_dense_init(self, *args, **kwargs):
+                    kwargs.pop("quantization_config", None)
+                    return orig_dense_init(self, *args, **kwargs)
+
+                dense_cls.__init__ = _compat_dense_init
+
         loaded = keras.models.load_model(model_path, compile=False)
         caps = inspect_model_capabilities(loaded, expected_classes)
         logger.info("Loaded model from %s | capabilities=%s", model_path, caps)
