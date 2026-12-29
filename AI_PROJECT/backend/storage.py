@@ -92,25 +92,81 @@ MIGRATIONS: List[Tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
 ]
 
 
-class PersistentStore:
-    """Manages SQLite database, migrations, backups, uploaded images, and export/import."""
+class _PgCursorWrapper:
+    """Thin wrapper around psycopg2 RealDictCursor providing sqlite3-like fetchone/fetchall/lastrowid/rowcount."""
 
-    def __init__(self, data_dir: Optional[Path] = None, db_path: Optional[Path] = None):
+    def __init__(self, cur: Any, lastrowid: Optional[int] = None):
+        self._cur = cur
+        self.lastrowid = lastrowid
+        self.rowcount = getattr(cur, "rowcount", 0)
+
+    def fetchone(self):
+        return self._cur.fetchone()
+
+    def fetchall(self):
+        return self._cur.fetchall()
+
+
+class _PgConnWrapper:
+    """Thin wrapper around psycopg2 connection converting '?' placeholders to '%s'."""
+
+    def __init__(self, conn: Any):
+        self._conn = conn
+
+    def execute(self, sql: str, params: Tuple[Any, ...] = ()) -> _PgCursorWrapper:
+        pg_sql = sql.replace("?", "%s")
+        is_insert_ident = "INSERT INTO identifications" in pg_sql and "RETURNING" not in pg_sql.upper()
+        if is_insert_ident:
+            pg_sql = pg_sql.rstrip().rstrip(";") + " RETURNING id"
+        cur = self._conn.cursor()
+        cur.execute(pg_sql, params)
+        lastrowid = None
+        if is_insert_ident:
+            row = cur.fetchone()
+            if row:
+                lastrowid = row["id"] if isinstance(row, dict) else row[0]
+        return _PgCursorWrapper(cur, lastrowid=lastrowid)
+
+
+class PersistentStore:
+    """Manages SQLite (or optional PostgreSQL via DATABASE_URL), migrations, backups, uploads, and export/import."""
+
+    def __init__(
+        self,
+        data_dir: Optional[Path] = None,
+        db_path: Optional[Path] = None,
+        database_url: Optional[str] = None,
+    ):
         self.data_dir = Path(data_dir) if data_dir else DEFAULT_DATA_DIR
         self.uploads_dir = self.data_dir / "uploads"
         self.backups_dir = self.data_dir / "backups"
         self.db_path = Path(db_path) if db_path else Path(os.environ.get("AGRIPEST_DB_PATH", str(self.data_dir / "agripest.db")))
+        self.database_url = (database_url if database_url is not None else os.environ.get("DATABASE_URL", "")).strip()
+        self.is_postgres = self.database_url.startswith(("postgres://", "postgresql://"))
 
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.uploads_dir.mkdir(parents=True, exist_ok=True)
         self.backups_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        if not self.is_postgres:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
 
         self._run_migrations()
 
     @contextmanager
-    def _connection(self) -> Iterator[sqlite3.Connection]:
-        """Open a SQLite connection, commit/rollback transaction, and always close the handle."""
+    def _connection(self) -> Iterator[Any]:
+        """Open a DB connection (PostgreSQL when DATABASE_URL is set, else SQLite), commit/rollback, and close."""
+        if self.is_postgres:
+            import psycopg2
+            from psycopg2.extras import RealDictCursor
+
+            conn = psycopg2.connect(self.database_url, cursor_factory=RealDictCursor, connect_timeout=15)
+            try:
+                with conn:
+                    yield _PgConnWrapper(conn)
+            finally:
+                conn.close()
+            return
+
         conn = sqlite3.connect(str(self.db_path), timeout=15.0)
         try:
             conn.row_factory = sqlite3.Row
@@ -122,6 +178,58 @@ class PersistentStore:
             conn.close()
 
     def _run_migrations(self) -> None:
+        if self.is_postgres:
+            try:
+                with self._connection() as conn:
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS preferences (
+                            key TEXT PRIMARY KEY,
+                            value_json TEXT NOT NULL,
+                            updated_at TEXT NOT NULL
+                        )
+                        """
+                    )
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS identifications (
+                            id SERIAL PRIMARY KEY,
+                            client_uid TEXT UNIQUE,
+                            created_at BIGINT NOT NULL,
+                            image_sha256 TEXT,
+                            image_filename TEXT,
+                            crop TEXT DEFAULT '',
+                            plant_part TEXT DEFAULT '',
+                            lang TEXT DEFAULT 'en',
+                            insect_name TEXT NOT NULL,
+                            scientific_name TEXT DEFAULT 'N/A',
+                            is_insect INTEGER DEFAULT 1,
+                            confidence DOUBLE PRECISION,
+                            model_type TEXT DEFAULT '',
+                            result_json TEXT NOT NULL,
+                            notes TEXT DEFAULT '',
+                            updated_at TEXT NOT NULL
+                        )
+                        """
+                    )
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_identifications_created_at ON identifications(created_at DESC)"
+                    )
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS stored_images (
+                            filename TEXT PRIMARY KEY,
+                            content_type TEXT NOT NULL,
+                            data BYTEA NOT NULL,
+                            created_at TEXT NOT NULL
+                        )
+                        """
+                    )
+                return
+            except Exception as exc:
+                logger.exception("PostgreSQL initialization failed")
+                raise StorageError(f"PostgreSQL initialization failed: {exc}") from exc
+
         try:
             with self._connection() as conn:
                 conn.execute(
@@ -200,7 +308,33 @@ class PersistentStore:
         dest = self.uploads_dir / filename
         if not dest.exists():
             dest.write_bytes(image_bytes)
+        if self.is_postgres:
+            mime_map = {".jpg": "image/jpeg", ".png": "image/png", ".webp": "image/webp", ".bmp": "image/bmp", ".gif": "image/gif"}
+            with self._connection() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO stored_images (filename, content_type, data, created_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT (filename) DO NOTHING
+                    """,
+                    (filename, mime_map.get(ext, "image/jpeg"), image_bytes, _utc_now_iso()),
+                )
         return sha256, filename
+
+    def get_image_bytes(self, filename: str) -> Optional[bytes]:
+        """Retrieve uploaded image bytes from local disk or PostgreSQL stored_images fallback."""
+        safe_name = Path(filename).name
+        if not safe_name:
+            return None
+        local_path = self.uploads_dir / safe_name
+        if local_path.is_file():
+            return local_path.read_bytes()
+        if self.is_postgres:
+            with self._connection() as conn:
+                row = conn.execute("SELECT data FROM stored_images WHERE filename = ?", (safe_name,)).fetchone()
+                if row and row["data"] is not None:
+                    return bytes(row["data"])
+        return None
 
     def get_preferences(self) -> Dict[str, Any]:
         """Return all persisted user/app preferences."""
@@ -431,9 +565,9 @@ class PersistentStore:
                 fname = item.get("image_filename")
                 if not fname or fname in added_images:
                     continue
-                img_path = self.uploads_dir / Path(fname).name
-                if img_path.is_file():
-                    zf.write(img_path, arcname=f"images/{img_path.name}")
+                img_data = self.get_image_bytes(fname)
+                if img_data is not None:
+                    zf.writestr(f"images/{Path(fname).name}", img_data)
                     added_images.add(fname)
         return buf.getvalue()
 
