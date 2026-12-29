@@ -53,7 +53,12 @@ function createMockDOM() {
             removeAttribute(k) { delete this.attributes[k]; if (k === 'src') this.src = ''; },
             appendChild(c) { this.children.push(c); return c; },
             scrollIntoView() {},
-            querySelector() { return null; }
+            querySelector(sel) {
+                if (sel === '.history-view-btn' || sel === '.history-del-btn') {
+                    return { addEventListener() {} };
+                }
+                return null;
+            }
         };
         if (id) elements.set(id, el);
         return el;
@@ -473,4 +478,90 @@ test('P2 & P3: switchLanguage with refreshHistory=false skips history fetch, and
     // Modal remains open and cancelable
     cancelBtn.click();
     assert.equal(trackStopped, true);
+});
+
+test('Phase 5.1: Hindi top-3 labels, immediate cached history translation, unverified badge, and preference race guard', async () => {
+    let historyFetches = 0;
+    const abortedSignals = [];
+    const { app, elements } = loadAppWithMocks(async (url, opts = {}) => {
+        if (url.endsWith('/api/identifications')) {
+            historyFetches += 1;
+            return {
+                ok: true,
+                json: async () => ({
+                    success: true,
+                    identifications: [
+                        {
+                            id: 101,
+                            timestamp: 1735450000000,
+                            result: {
+                                is_insect: true,
+                                name: 'Ladybug (Ladybird Beetle)',
+                                scientific: 'Coccinellidae',
+                                harmful: 'No - Beneficial',
+                                status_code: 'beneficial',
+                                confidence: 0.99,
+                                translations: {
+                                    en: { name: 'Ladybug (Ladybird Beetle)', harmful: 'No - Beneficial', status_code: 'beneficial' },
+                                    hi: { name: 'लेडीबग (सोनपंखी भृंग)', harmful: 'नहीं - लाभकारी', status_code: 'beneficial' }
+                                }
+                            }
+                        }
+                    ]
+                })
+            };
+        }
+        if (url.endsWith('/api/preferences') && opts.method === 'PUT') {
+            if (opts.signal) {
+                opts.signal.addEventListener('abort', () => abortedSignals.push(true));
+            }
+            return { ok: true, json: async () => ({ success: true, preferences: JSON.parse(opts.body) }) };
+        }
+        return { ok: true, json: async () => ({ success: true, preferences: { language: 'hi' } }) };
+    });
+
+    app.switchLanguage('en', false, true);
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(historyFetches, 1);
+    assert.ok(elements.get('historyList').children[0].innerHTML.includes('Ladybug (Ladybird Beetle)'));
+
+    app.renderPredictionResult({
+        is_insect: true,
+        is_verified_insect: false,
+        verification_status: 'unverified_local_prediction',
+        name: 'Ladybug (Ladybird Beetle)',
+        scientific: 'Coccinellidae',
+        harmful: 'No - Beneficial',
+        status_code: 'beneficial',
+        confidence: 1.0,
+        top_predictions: [
+            { class: 'Ladybug', confidence: 1.0 },
+            { class: 'Beetle', confidence: 0.0 },
+            { class: 'Butterfly', confidence: 0.0 }
+        ],
+        translations: {
+            en: { name: 'Ladybug (Ladybird Beetle)', harmful: 'No - Beneficial', status_code: 'beneficial' },
+            hi: { name: 'लेडीबग (सोनपंखी भृंग)', harmful: 'नहीं - लाभकारी', status_code: 'beneficial' }
+        }
+    }, 'data:image/png;base64,ZmFrZQ==');
+
+    assert.ok(elements.get('statusBadge').textContent.includes('Unverified (Local CNN)'));
+
+    // Switching to Hindi updates top-3 labels, unverified badge, and cached history WITHOUT extra fetch
+    app.switchLanguage('hi');
+    assert.equal(historyFetches, 1);
+    const rowsHtml = elements.get('topPredictionsList').children.map((c) => c.innerHTML).join('\n');
+    assert.ok(rowsHtml.includes('लेडीबग (Ladybug)'));
+    assert.ok(rowsHtml.includes('भृंग (Beetle)'));
+    assert.ok(rowsHtml.includes('100.0%'));
+    assert.ok(elements.get('statusBadge').textContent.includes('असत्यापित (लोकल CNN)'));
+    const histChildren = elements.get('historyList').children;
+    assert.ok(histChildren[histChildren.length - 1].innerHTML.includes('लेडीबग (सोनपंखी भृंग)'));
+
+    // Rapid HI -> EN switch aborts superseded PUT and keeps latest 'en' even if stale GET resolves
+    app.switchLanguage('hi');
+    app.switchLanguage('en');
+    assert.ok(abortedSignals.length >= 1);
+    await app.loadAndApplyPreferences();
+    assert.equal(app.getState().currentLang, 'en');
 });
