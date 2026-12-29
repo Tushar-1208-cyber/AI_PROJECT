@@ -24,6 +24,9 @@ with gr.Blocks(title="AgriPest API Status") as demo:
 gr.mount_gradio_app(fastapi_app, demo, path="/ui")
 fastapi_app.mount("/", WSGIMiddleware(flask_app))
 
+app = fastapi_app
+
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", os.environ.get("GRADIO_SERVER_PORT", "7860")))
+    port = int(os.environ.get("GRADIO_SERVER_PORT") or os.environ.get("PORT") or "7860")
+    print(f"Starting AgriPest HF Space on port={port} (GRADIO_SERVER_PORT={os.environ.get('GRADIO_SERVER_PORT')}, PORT={os.environ.get('PORT')})", flush=True)
     uvicorn.run(fastapi_app, host="0.0.0.0", port=port)
