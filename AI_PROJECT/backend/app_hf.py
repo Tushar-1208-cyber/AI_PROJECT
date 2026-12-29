@@ -1,4 +1,5 @@
 """Hugging Face Gradio Space entrypoint routing AgriPest Flask API routes alongside ZeroGPU."""
+# Synced automatically from GitHub main via .github/workflows/deploy-hf-space.yml
 
 import os
 
