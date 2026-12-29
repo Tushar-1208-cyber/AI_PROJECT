@@ -85,7 +85,8 @@ def test_binary_model_capability_mismatch_rejected():
 
 
 def test_valid_multiclass_upload_and_schema():
-    probs = np.array([[0.01, 0.85, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.01, 0.01]], dtype="float32")
+    # MODEL_CLASS_NAMES is alphabetical: index 7 is Ladybug
+    probs = np.array([[0.01, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.85, 0.01, 0.01]], dtype="float32")
     mc_model = _make_mock_model(probs, is_binary=False)
     app = create_app({"TESTING": True, "PRELOADED_MODEL": mc_model})
     client = app.test_client()
@@ -497,3 +498,136 @@ def test_non_insect_forces_uncertain_harmful_status_in_both_languages(monkeypatc
         assert body["harmful"] == "Uncertain / N/A"
         assert body["translations"]["en"]["harmful"] == "Uncertain / N/A"
         assert body["translations"]["hi"]["harmful"] == "अनिश्चित / लागू नहीं"
+
+
+def test_class_names_mapping_matches_trained_order():
+    from app import MODEL_CLASS_NAMES
+
+    expected = [
+        "Ant",
+        "Aphid",
+        "Bee",
+        "Beetle",
+        "Butterfly",
+        "Caterpillar",
+        "Grasshopper",
+        "Ladybug",
+        "Moth",
+        "Spider",
+    ]
+    assert MODEL_CLASS_NAMES == expected
+    assert set(MODEL_CLASS_NAMES) == set(CLASS_NAMES)
+
+
+def test_real_10class_keras_model_loads_and_predicts(tmp_path):
+    candidate_path = os.path.abspath(os.path.join(BACKEND_DIR, "..", "best_efficientnetb0_multiclass_candidate.keras"))
+    if not os.path.isfile(candidate_path):
+        pytest.skip("Candidate 10-class .keras model not present on disk.")
+
+    app = create_app({"TESTING": True, "MODEL_PATH": candidate_path, "DATA_DIR": str(tmp_path)})
+    client = app.test_client()
+
+    health = client.get("/health").get_json()
+    assert health["model_loaded"] is True
+    assert health["multiclass_ready"] is True
+    caps = health["model_capabilities"]
+    assert caps["input_shape"] == [None, 224, 224, 3]
+    assert caps["output_shape"] == [None, 10]
+    assert caps["has_internal_rescaling"] is True
+    assert caps["last_conv_layer"] == "top_activation"
+    assert caps["last_conv_parent"] == "efficientnetb0"
+
+    res = client.post("/predict", json={"image": _make_base64_image("JPEG")})
+    assert res.status_code == 200
+    pred = res.get_json()["prediction"]
+    assert 0.0 <= pred["confidence"] <= 1.0
+    assert len(pred["top_predictions"]) == 3
+
+
+def test_analyze_hybrid_gemini_non_insect_and_confirmed_insect(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
+    probs = np.array([[0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.91, 0.01, 0.01]], dtype="float32")
+    mc_model = _make_mock_model(probs, is_binary=False)
+    app = create_app({"TESTING": True, "PRELOADED_MODEL": mc_model, "DATA_DIR": str(tmp_path)})
+    client = app.test_client()
+
+    # 1. Non-insect verified by Gemini -> rejects forced insect classification
+    non_insect_payload = {
+        "is_insect": False,
+        "scientific": "N/A",
+        "family": "N/A",
+        "habitat": "N/A",
+        "harmful": "Uncertain / N/A",
+        "status_code": "unknown",
+        "name": "Unknown / Not an Insect",
+        "recommendation": "Upload an insect photo.",
+        "prevention": "",
+        "description": "Not an insect.",
+        "translations": {
+            "en": {"name": "Unknown / Not an Insect", "harmful": "Uncertain / N/A", "status_code": "unknown"},
+            "hi": {"name": "अज्ञात / कीट नहीं है", "harmful": "अनिश्चित / लागू नहीं", "status_code": "unknown"},
+        },
+        "model_type": "gemini_vision",
+    }
+    with patch("app.identify_with_gemini", return_value=non_insect_payload):
+        res = client.post("/analyze", json={"image": _make_base64_image(), "lang": "en"})
+        assert res.status_code == 200
+        body = res.get_json()
+        assert body["is_insect"] is False
+        assert body["verification_status"] == "verified_non_insect"
+        assert body["top_predictions"] == []
+        assert body["record_id"] >= 1
+
+    # 2. Insect confirmed by Gemini -> returns local 10-class prediction & persists
+    insect_payload = {
+        "is_insect": True,
+        "name": "Ladybug",
+        "scientific": "Coccinellidae",
+        "status_code": "beneficial",
+        "translations": {"en": {"name": "Ladybug"}, "hi": {"name": "लेडीबग"}},
+    }
+    with patch("app.identify_with_gemini", return_value=insect_payload):
+        res2 = client.post("/analyze", json={"image": _make_base64_image(), "lang": "hi", "crop": "Mustard"})
+        assert res2.status_code == 200
+        body2 = res2.get_json()
+        assert body2["is_insect"] is True
+        assert body2["class_key"] == "Ladybug"
+        assert body2["verification_status"] == "recognized_insect"
+        assert body2["gemini_verified"] is True
+        assert len(body2["top_predictions"]) == 3
+        assert body2["record_id"] >= 2
+
+
+def test_analyze_hybrid_gemini_failure_and_low_confidence_fallback(tmp_path, monkeypatch):
+    from gemini_service import GeminiServiceError
+
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
+    high_probs = np.array([[0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.91, 0.01, 0.01]], dtype="float32")
+    mc_model = _make_mock_model(high_probs, is_binary=False)
+    app = create_app({"TESTING": True, "PRELOADED_MODEL": mc_model, "DATA_DIR": str(tmp_path)})
+    client = app.test_client()
+
+    # Verification failure must NOT silently force an insect classification
+    with patch("app.identify_with_gemini", side_effect=GeminiServiceError("Timeout", 504, "GEMINI_TIMEOUT")):
+        res = client.post("/analyze", json={"image": _make_base64_image(), "lang": "hi"})
+        assert res.status_code == 200
+        body = res.get_json()
+        assert body["is_uncertain"] is True
+        assert body["is_insect"] is False
+        assert body["verification_status"] == "uncertain_verification_failed"
+        assert "translations" in body and "hi" in body["translations"]
+
+    # Low-confidence local prediction falls back to Gemini
+    low_probs = np.full((1, 10), 0.10, dtype="float32")
+    mc_low = _make_mock_model(low_probs, is_binary=False)
+    app_low = create_app({"TESTING": True, "PRELOADED_MODEL": mc_low, "DATA_DIR": str(tmp_path)})
+    client_low = app_low.test_client()
+    with patch(
+        "app.identify_with_gemini",
+        return_value={"is_insect": True, "name": "Weevil", "scientific": "Curculionidae", "status_code": "harmful"},
+    ):
+        res2 = client_low.post("/analyze", json={"image": _make_base64_image(), "lang": "en"})
+        assert res2.status_code == 200
+        body2 = res2.get_json()
+        assert body2["verification_status"] == "gemini_fallback_from_uncertain"
+        assert body2["local_model_uncertain"] is True
