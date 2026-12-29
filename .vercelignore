@@ -1,0 +1,12 @@
+datasets/
+artifacts/
+data/
+AI_PROJECT/backend/
+AI_PROJECT/*.h5
+AI_PROJECT/*.keras
+.env
+.env.*
+.git/
+*.db
+*.db-*
+*.sqlite*
