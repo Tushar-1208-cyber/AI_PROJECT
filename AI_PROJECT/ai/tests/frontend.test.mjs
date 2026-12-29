@@ -564,4 +564,13 @@ test('Phase 5.1: Hindi top-3 labels, immediate cached history translation, unver
     assert.ok(abortedSignals.length >= 1);
     await app.loadAndApplyPreferences();
     assert.equal(app.getState().currentLang, 'en');
+
+    // Legacy free-text titles without translations.hi.name get safe Hindi group prefix without altering original name
+    app.switchLanguage('hi');
+    app.renderPredictionResult({ name: 'Seven-spot Ladybird', harmful: 'No - Beneficial' }, 'data:image/png;base64,ZmFrZQ==');
+    assert.equal(elements.get('insectName').textContent, 'लेडीबर्ड (Seven-spot Ladybird)');
+    app.renderPredictionResult({ name: 'Armyworm / Cereal Leaf Caterpillar', harmful: 'Yes - Harmful' }, 'data:image/png;base64,ZmFrZQ==');
+    assert.equal(elements.get('insectName').textContent, 'इल्ली (Armyworm / Cereal Leaf Caterpillar)');
+    app.renderPredictionResult({ name: 'Exotic Scarab XYZ', harmful: 'Variable' }, 'data:image/png;base64,ZmFrZQ==');
+    assert.equal(elements.get('insectName').textContent, 'Exotic Scarab XYZ');
 });
