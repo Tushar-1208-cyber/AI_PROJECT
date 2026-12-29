@@ -734,7 +734,16 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
 
     @app.route("/api/uploads/<path:filename>", methods=["GET"])
     def api_uploads(filename: str):
-        return send_from_directory(str(store.uploads_dir), filename)
+        safe_name = os.path.basename(filename)
+        local_file = store.uploads_dir / safe_name
+        if local_file.is_file():
+            return send_from_directory(str(store.uploads_dir), safe_name)
+        img_bytes = store.get_image_bytes(safe_name)
+        if img_bytes is not None:
+            ext = os.path.splitext(safe_name)[1].lower()
+            mime_map = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp", ".bmp": "image/bmp", ".gif": "image/gif"}
+            return Response(img_bytes, mimetype=mime_map.get(ext, "image/jpeg"))
+        return jsonify({"error": "Not found", "message": "Uploaded image not found."}), 404
 
     @app.route("/api/data/export", methods=["GET"])
     def api_data_export():
