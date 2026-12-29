@@ -29,6 +29,10 @@ with gr.Blocks(title="AgriPest API Status") as demo:
         "Flask + EfficientNetB0 + Gemini Vision backend is running. "
         "Check `/health` for model and database readiness."
     )
+    status_box = gr.Textbox(label="Runtime Status", value="Ready")
+    probe_btn = gr.Button("Verify ZeroGPU Runtime")
+    if "_zerogpu_keepalive" in globals():
+        probe_btn.click(_zerogpu_keepalive, outputs=status_box)
 
 gr.mount_gradio_app(fastapi_app, demo, path="/ui")
 fastapi_app.mount("/", WSGIMiddleware(flask_app))
