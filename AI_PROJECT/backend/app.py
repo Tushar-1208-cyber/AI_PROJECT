@@ -134,7 +134,21 @@ def _load_keras_model(
         return None, None, msg
 
     try:
+        import inspect
         import keras
+
+        vs_cls = getattr(getattr(keras, "initializers", None), "VarianceScaling", None)
+        if vs_cls is not None:
+            sig = inspect.signature(vs_cls.__init__)
+            if "input_axes" not in sig.parameters:
+                orig_vs_init = vs_cls.__init__
+
+                def _compat_vs_init(self, *args, **kwargs):
+                    kwargs.pop("input_axes", None)
+                    kwargs.pop("output_axes", None)
+                    return orig_vs_init(self, *args, **kwargs)
+
+                vs_cls.__init__ = _compat_vs_init
 
         loaded = keras.models.load_model(model_path, compile=False)
         caps = inspect_model_capabilities(loaded, expected_classes)
