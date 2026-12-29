@@ -631,3 +631,21 @@ def test_analyze_hybrid_gemini_failure_and_low_confidence_fallback(tmp_path, mon
         body2 = res2.get_json()
         assert body2["verification_status"] == "gemini_fallback_from_uncertain"
         assert body2["local_model_uncertain"] is True
+
+
+def test_analyze_local_only_without_gemini_marks_unverified(tmp_path, monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    high_probs = np.array([[0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.91, 0.01, 0.01]], dtype="float32")
+    mc_model = _make_mock_model(high_probs, is_binary=False)
+    app = create_app({"TESTING": True, "PRELOADED_MODEL": mc_model, "DATA_DIR": str(tmp_path)})
+    client = app.test_client()
+
+    res = client.post("/analyze", json={"image": _make_base64_image(), "lang": "hi"})
+    assert res.status_code == 200
+    body = res.get_json()
+    assert body["verification_status"] == "unverified_local_prediction"
+    assert body["is_verified_insect"] is False
+    assert body["gemini_verified"] is False
+    assert "verification_notice" in body
+    assert "असत्यापित" in body["translations"]["hi"]["description"]
+    assert "Unverified" in body["translations"]["en"]["description"]
