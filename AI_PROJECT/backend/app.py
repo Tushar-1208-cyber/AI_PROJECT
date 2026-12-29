@@ -38,10 +38,9 @@ MODEL_CLASS_NAMES = load_class_names(DEFAULT_CLASS_NAMES_PATH, CLASS_NAMES)
 DEFAULT_CANDIDATE_MODEL_PATH = os.path.normpath(
     os.path.join(BASE_DIR, "..", "best_efficientnetb0_multiclass_candidate.keras")
 )
-DEFAULT_LEGACY_MODEL_PATH = os.path.normpath(os.path.join(BASE_DIR, "..", "best_efficientnetb0.h5"))
-DEFAULT_MODEL_PATH = (
-    DEFAULT_CANDIDATE_MODEL_PATH if os.path.isfile(DEFAULT_CANDIDATE_MODEL_PATH) else DEFAULT_LEGACY_MODEL_PATH
-)
+DEFAULT_MODEL_PATH = DEFAULT_CANDIDATE_MODEL_PATH
+FRONTEND_DIR = os.path.normpath(os.path.join(BASE_DIR, "..", "ai"))
+SAFE_FRONTEND_FILES = {"index.html", "styles.css", "script.js", "config.js"}
 
 
 def _load_dotenv_if_present() -> None:
@@ -98,11 +97,37 @@ class ModelCapabilityError(ValueError):
     """Raised when the loaded model architecture does not support the requested task."""
 
 
+def _download_model_if_configured(model_path: str) -> None:
+    """Optionally download the 10-class model to MODEL_PATH once at startup if MODEL_DOWNLOAD_URL is set."""
+    download_url = os.environ.get("MODEL_DOWNLOAD_URL", "").strip()
+    if not download_url or not model_path or os.path.exists(model_path):
+        return
+    import urllib.request
+
+    parent = os.path.dirname(os.path.abspath(model_path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp_path = f"{model_path}.download.tmp"
+    logger.info("Downloading 10-class model to %s ...", model_path)
+    try:
+        urllib.request.urlretrieve(download_url, tmp_path)
+        os.replace(tmp_path, model_path)
+        logger.info("Downloaded 10-class model successfully.")
+    except Exception as exc:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+        logger.warning("Failed to download model from MODEL_DOWNLOAD_URL: %s", type(exc).__name__)
+
+
 def _load_keras_model(
     model_path: str, class_names: Optional[list] = None
 ) -> Tuple[Optional[Any], Optional[Dict[str, Any]], Optional[str]]:
     """Load Keras model and inspect its architecture/capabilities."""
     expected_classes = class_names or MODEL_CLASS_NAMES
+    _download_model_if_configured(model_path)
     if not model_path or not os.path.exists(model_path):
         msg = f"Model file not found at {os.path.basename(model_path or '')}"
         logger.warning("Model file not found at %s", model_path)
@@ -757,6 +782,19 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
             return jsonify({"success": True, "backup_filename": os.path.basename(backup_path)}), 200
         except StorageError as exc:
             return jsonify({"error": "Storage error", "message": str(exc)}), 500
+
+    if os.environ.get("SERVE_FRONTEND", "true").lower() == "true" and os.path.isdir(FRONTEND_DIR):
+
+        @app.route("/", methods=["GET"])
+        def serve_index():
+            return send_from_directory(FRONTEND_DIR, "index.html")
+
+        @app.route("/<path:asset_path>", methods=["GET"])
+        def serve_frontend_asset(asset_path: str):
+            norm = asset_path.replace("\\", "/").lstrip("/")
+            if norm in SAFE_FRONTEND_FILES or (norm.startswith("assets/") and ".." not in norm):
+                return send_from_directory(FRONTEND_DIR, norm)
+            return jsonify({"error": "Not found", "message": "Resource not found."}), 404
 
     return app
 
