@@ -15,6 +15,7 @@ from werkzeug.exceptions import RequestEntityTooLarge
 
 from gemini_service import (
     GeminiServiceError,
+    assess_weather_pest_risk_with_gemini,
     generate_treatment_advice_with_gemini,
     identify_crop_disease_with_gemini,
     identify_with_gemini,
@@ -30,6 +31,7 @@ from ml_pipeline import (
     validate_and_load_image,
 )
 from storage import PersistentStore, StorageError
+from weather_service import SUPPORTED_WEATHER_CROPS, WeatherServiceError, get_weather_for_location
 
 logging.basicConfig(
     level=os.environ.get("LOG_LEVEL", "INFO").upper(),
@@ -889,6 +891,128 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
             removed = store.delete_treatment_advice(advice_id)
             if not removed:
                 return jsonify({"error": "Not found", "message": "Treatment advice record not found."}), 404
+            return jsonify({"success": True}), 200
+        except StorageError as exc:
+            return jsonify({"error": "Storage error", "message": str(exc)}), 500
+
+    @app.route("/api/weather-risk", methods=["GET", "POST"])
+    def api_weather_risk():
+        try:
+            if request.method == "GET":
+                return jsonify({"success": True, "alerts": store.list_weather_alerts()}), 200
+
+            body = request.get_json(silent=True)
+            if not isinstance(body, dict):
+                return jsonify({"error": "Invalid request", "message": "JSON object required."}), 400
+
+            crop = str(body.get("crop") or "").strip()
+            if not crop:
+                return jsonify({"error": "Missing crop", "message": "Please select a crop for pest risk assessment."}), 400
+            if crop not in SUPPORTED_WEATHER_CROPS:
+                return jsonify(
+                    {
+                        "error": "Unsupported crop",
+                        "message": f"Supported crops: {', '.join(SUPPORTED_WEATHER_CROPS)}.",
+                    }
+                ), 400
+
+            lang = "hi" if str(body.get("lang") or "en").strip().lower() == "hi" else "en"
+            location_name = str(body.get("location") or "").strip() or None
+            lat_raw = body.get("latitude")
+            lon_raw = body.get("longitude")
+            lat_val = None
+            lon_val = None
+            if lat_raw is not None and lon_raw is not None and lat_raw != "" and lon_raw != "":
+                try:
+                    lat_val = float(lat_raw)
+                    lon_val = float(lon_raw)
+                except (TypeError, ValueError):
+                    return jsonify({"error": "Invalid coordinates", "message": "Latitude and longitude must be numeric."}), 400
+
+            weather_data = get_weather_for_location(
+                location_name=location_name,
+                latitude=lat_val,
+                longitude=lon_val,
+            )
+
+            gemini_available = True
+            gemini_error = None
+            try:
+                assessment = assess_weather_pest_risk_with_gemini(weather_data, crop=crop, lang=lang)
+            except GeminiServiceError as exc:
+                gemini_available = False
+                gemini_error = exc.code
+                en_unavail = {
+                    "risk_level": "Uncertain",
+                    "risk_code": "uncertain",
+                    "summary": f"Live weather retrieved, but AI risk assessment is currently unavailable ({exc.code}).",
+                    "potential_risks": ["Uncertain — AI risk assessment is temporarily unavailable."],
+                    "contributing_weather": [
+                        f"Temp {weather_data['current'].get('temperature_c')}°C, Humidity {weather_data['current'].get('humidity_pct')}%"
+                    ],
+                    "preventive_actions": ["Continue routine field scouting based on observed humidity and rainfall."],
+                    "monitoring_recommendations": ["Inspect crop leaves directly in the field."],
+                    "when_to_consult_expert": "Consult your local Krishi Vigyan Kendra (KVK) if symptoms appear.",
+                    "disclaimer": "Weather data is live from Open-Meteo (CC BY 4.0); AI risk interpretation is unavailable.",
+                }
+                hi_unavail = {
+                    "risk_level": "अनिश्चित",
+                    "risk_code": "uncertain",
+                    "summary": f"लाइव मौसम डेटा प्राप्त हुआ है, लेकिन AI जोखिम मूल्यांकन अभी उपलब्ध नहीं है ({exc.code})।",
+                    "potential_risks": ["अनिश्चित — AI जोखिम मूल्यांकन अस्थायी रूप से अनुपलब्ध है।"],
+                    "contributing_weather": [
+                        f"तापमान {weather_data['current'].get('temperature_c')}°C, नमी {weather_data['current'].get('humidity_pct')}%"
+                    ],
+                    "preventive_actions": ["नमी और वर्षा के अनुसार खेत का नियमित निरीक्षण जारी रखें।"],
+                    "monitoring_recommendations": ["खेत में पत्तियों की सीधे जांच करें।"],
+                    "when_to_consult_expert": "लक्षण दिखने पर स्थानीय कृषि विज्ञान केंद्र (KVK) से संपर्क करें।",
+                    "disclaimer": "मौसम डेटा Open-Meteo (CC BY 4.0) से लाइव है; AI विश्लेषण अनुपलब्ध है।",
+                }
+                active = hi_unavail if lang == "hi" else en_unavail
+                assessment = {
+                    "advisory_status": "gemini_unavailable",
+                    **active,
+                    "translations": {"en": en_unavail, "hi": hi_unavail},
+                    "model_type": "weather_only_fallback",
+                }
+
+            saved_alert = None
+            try:
+                saved_alert = store.save_weather_alert(weather_data, assessment, crop=crop, lang=lang)
+            except StorageError as exc:
+                logger.warning("Could not persist weather alert: %s", exc)
+
+            return jsonify(
+                {
+                    "success": True,
+                    "alert_id": saved_alert["id"] if saved_alert else None,
+                    "deduplicated": bool(saved_alert.get("deduplicated")) if saved_alert else False,
+                    "crop": crop,
+                    "gemini_available": gemini_available,
+                    "gemini_error": gemini_error,
+                    "weather": weather_data,
+                    "assessment": assessment,
+                }
+            ), 200
+        except WeatherServiceError as exc:
+            return jsonify({"error": exc.code, "message": str(exc)}), exc.status_code
+        except StorageError as exc:
+            return jsonify({"error": "Storage error", "message": str(exc)}), 500
+        except Exception:
+            logger.exception("Unhandled error in /api/weather-risk")
+            return jsonify({"error": "Weather risk failed", "message": "Internal server error."}), 500
+
+    @app.route("/api/weather-risk/<int:alert_id>", methods=["GET", "DELETE"])
+    def api_weather_risk_item(alert_id: int):
+        try:
+            if request.method == "GET":
+                item = store.get_weather_alert(alert_id)
+                if not item:
+                    return jsonify({"error": "Not found", "message": "Weather alert record not found."}), 404
+                return jsonify({"success": True, "alert": item}), 200
+            removed = store.delete_weather_alert(alert_id)
+            if not removed:
+                return jsonify({"error": "Not found", "message": "Weather alert record not found."}), 404
             return jsonify({"success": True}), 200
         except StorageError as exc:
             return jsonify({"error": "Storage error", "message": str(exc)}), 500
