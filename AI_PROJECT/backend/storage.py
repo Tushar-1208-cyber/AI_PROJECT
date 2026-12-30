@@ -114,9 +114,40 @@ def _migrate_v2(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_v3(conn: sqlite3.Connection) -> None:
+    """Add weather_alerts table for Weather-Based Pest Risk Alerts."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS weather_alerts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            location_name TEXT NOT NULL,
+            latitude REAL,
+            longitude REAL,
+            crop TEXT NOT NULL,
+            risk_level TEXT NOT NULL,
+            risk_code TEXT NOT NULL,
+            weather_timestamp TEXT DEFAULT '',
+            forecast_period TEXT DEFAULT '',
+            condition_signature TEXT DEFAULT '',
+            lang TEXT DEFAULT 'en',
+            weather_json TEXT NOT NULL,
+            assessment_json TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_weather_alerts_created_at
+            ON weather_alerts(created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_weather_alerts_sig
+            ON weather_alerts(condition_signature);
+        """
+    )
+
+
 MIGRATIONS: List[Tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "initial_persistent_schema", _migrate_v1),
     (2, "treatment_advice_schema", _migrate_v2),
+    (3, "weather_alerts_schema", _migrate_v3),
 ]
 
 
@@ -144,7 +175,11 @@ class _PgConnWrapper:
     def execute(self, sql: str, params: Tuple[Any, ...] = ()) -> _PgCursorWrapper:
         pg_sql = sql.replace("?", "%s")
         is_insert_returning = (
-            ("INSERT INTO identifications" in pg_sql or "INSERT INTO treatment_advice" in pg_sql)
+            (
+                "INSERT INTO identifications" in pg_sql
+                or "INSERT INTO treatment_advice" in pg_sql
+                or "INSERT INTO weather_alerts" in pg_sql
+            )
             and "RETURNING" not in pg_sql.upper()
         )
         if is_insert_returning:
@@ -276,6 +311,30 @@ class PersistentStore:
                     )
                     conn.execute(
                         "CREATE INDEX IF NOT EXISTS idx_treatment_advice_created_at ON treatment_advice(created_at DESC)"
+                    )
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS weather_alerts (
+                            id SERIAL PRIMARY KEY,
+                            location_name TEXT NOT NULL,
+                            latitude DOUBLE PRECISION,
+                            longitude DOUBLE PRECISION,
+                            crop TEXT NOT NULL,
+                            risk_level TEXT NOT NULL,
+                            risk_code TEXT NOT NULL,
+                            weather_timestamp TEXT DEFAULT '',
+                            forecast_period TEXT DEFAULT '',
+                            condition_signature TEXT DEFAULT '',
+                            lang TEXT DEFAULT 'en',
+                            weather_json TEXT NOT NULL,
+                            assessment_json TEXT NOT NULL,
+                            created_at BIGINT NOT NULL,
+                            updated_at TEXT NOT NULL
+                        )
+                        """
+                    )
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_weather_alerts_created_at ON weather_alerts(created_at DESC)"
                     )
                 return
             except Exception as exc:
@@ -690,14 +749,124 @@ class PersistentStore:
         except Exception as exc:
             raise StorageError(f"Failed to delete treatment advice: {exc}") from exc
 
+    def _weather_row_to_dict(self, row: Any) -> Dict[str, Any]:
+        return {
+            "id": row["id"],
+            "location_name": row["location_name"],
+            "latitude": row["latitude"],
+            "longitude": row["longitude"],
+            "crop": row["crop"],
+            "risk_level": row["risk_level"],
+            "risk_code": row["risk_code"],
+            "weather_timestamp": row["weather_timestamp"],
+            "forecast_period": row["forecast_period"],
+            "lang": row["lang"],
+            "timestamp": row["created_at"],
+            "weather": json.loads(row["weather_json"]),
+            "assessment": json.loads(row["assessment_json"]),
+        }
+
+    def save_weather_alert(
+        self,
+        weather: Dict[str, Any],
+        assessment: Dict[str, Any],
+        crop: str,
+        lang: str = "en",
+    ) -> Dict[str, Any]:
+        now = _utc_now_iso()
+        ts_ms = int(time.time() * 1000)
+        loc_name = str(weather.get("location_name") or "Unknown").strip() or "Unknown"
+        lat = weather.get("latitude")
+        lon = weather.get("longitude")
+        wx_ts = str(weather.get("observed_time") or "")
+        period = str(weather.get("forecast_period") or "")
+        risk_level = str(assessment.get("risk_level") or "Uncertain")
+        risk_code = str(assessment.get("risk_code") or "uncertain")
+        cur_wx = weather.get("current") or {}
+        sig_raw = f"{loc_name.lower()}|{crop.strip().lower()}|{wx_ts}|{cur_wx.get('temperature_c')}|{cur_wx.get('humidity_pct')}|{risk_code}"
+        sig = hashlib.sha256(sig_raw.encode("utf-8")).hexdigest()
+
+        try:
+            with self._connection() as conn:
+                existing = conn.execute(
+                    "SELECT * FROM weather_alerts WHERE condition_signature = ? ORDER BY created_at DESC LIMIT 1",
+                    (sig,),
+                ).fetchone()
+                if existing:
+                    out = self._weather_row_to_dict(existing)
+                    out["deduplicated"] = True
+                    return out
+
+                cur = conn.execute(
+                    """
+                    INSERT INTO weather_alerts (
+                        location_name, latitude, longitude, crop, risk_level, risk_code,
+                        weather_timestamp, forecast_period, condition_signature, lang,
+                        weather_json, assessment_json, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        loc_name,
+                        float(lat) if isinstance(lat, (int, float)) else None,
+                        float(lon) if isinstance(lon, (int, float)) else None,
+                        str(crop or "General").strip() or "General",
+                        risk_level,
+                        risk_code,
+                        wx_ts,
+                        period,
+                        sig,
+                        "hi" if lang == "hi" else "en",
+                        json.dumps(weather),
+                        json.dumps(assessment),
+                        ts_ms,
+                        now,
+                    ),
+                )
+                row = conn.execute("SELECT * FROM weather_alerts WHERE id = ?", (cur.lastrowid,)).fetchone()
+                out = self._weather_row_to_dict(row)
+                out["deduplicated"] = False
+                return out
+        except Exception as exc:
+            if isinstance(exc, StorageError):
+                raise
+            raise StorageError(f"Failed to save weather alert: {exc}") from exc
+
+    def list_weather_alerts(self, limit: int = 50) -> List[Dict[str, Any]]:
+        try:
+            with self._connection() as conn:
+                rows = conn.execute(
+                    "SELECT * FROM weather_alerts ORDER BY created_at DESC LIMIT ?",
+                    (max(1, min(limit, 500)),),
+                ).fetchall()
+                return [self._weather_row_to_dict(r) for r in rows]
+        except Exception as exc:
+            raise StorageError(f"Failed to list weather alerts: {exc}") from exc
+
+    def get_weather_alert(self, alert_id: int) -> Optional[Dict[str, Any]]:
+        try:
+            with self._connection() as conn:
+                row = conn.execute("SELECT * FROM weather_alerts WHERE id = ?", (alert_id,)).fetchone()
+                return self._weather_row_to_dict(row) if row else None
+        except Exception as exc:
+            raise StorageError(f"Failed to read weather alert: {exc}") from exc
+
+    def delete_weather_alert(self, alert_id: int) -> bool:
+        try:
+            with self._connection() as conn:
+                cur = conn.execute("DELETE FROM weather_alerts WHERE id = ?", (alert_id,))
+                return cur.rowcount > 0
+        except Exception as exc:
+            raise StorageError(f"Failed to delete weather alert: {exc}") from exc
+
     def export_all(self) -> Dict[str, Any]:
-        """Export preferences, identification records, and saved treatment advice as a portable JSON bundle (no secrets)."""
+        """Export preferences, identification records, saved treatment advice, and weather alerts (no secrets)."""
         return {
             "schema_version": MIGRATIONS[-1][0],
             "exported_at": _utc_now_iso(),
             "preferences": self.get_preferences(),
             "identifications": self.list_identifications(limit=1000),
             "treatment_advice": self.list_treatment_advice(limit=1000),
+            "weather_alerts": self.list_weather_alerts(limit=500),
         }
 
     def export_zip_bytes(self) -> bytes:
