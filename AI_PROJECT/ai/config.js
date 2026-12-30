@@ -40,6 +40,7 @@
         IDENTIFICATIONS_SYNC_URL: `${API_BASE_URL}/api/identifications/sync`,
         TREATMENT_ADVICE_URL: `${API_BASE_URL}/api/treatment-advice`,
         WEATHER_RISK_URL: `${API_BASE_URL}/api/weather-risk`,
+        ASSISTANT_URL: `${API_BASE_URL}/api/assistant`,
         DATA_EXPORT_URL: `${API_BASE_URL}/api/data/export`,
         DATA_IMPORT_URL: `${API_BASE_URL}/api/data/import`,
         DATA_BACKUP_URL: `${API_BASE_URL}/api/data/backup`,
