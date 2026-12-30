@@ -11,6 +11,7 @@ on:
       - "AI_PROJECT/backend/gemini_service.py"
       - "AI_PROJECT/backend/insect_metadata.py"
       - "AI_PROJECT/backend/storage.py"
+      - "AI_PROJECT/backend/weather_service.py"
       - "AI_PROJECT/backend/class_names.json"
       - "AI_PROJECT/backend/requirements.txt"
       - ".github/workflows/deploy-hf-space.yml"
@@ -51,7 +52,7 @@ jobs:
 
                   # AgriPest 10-Class Pest Detection Backend
               """))
-          for fn in ("app.py", "app_hf.py", "ml_pipeline.py", "gemini_service.py", "insect_metadata.py", "storage.py", "class_names.json"):
+          for fn in ("app.py", "app_hf.py", "ml_pipeline.py", "gemini_service.py", "insect_metadata.py", "storage.py", "weather_service.py", "class_names.json"):
               shutil.copy2(f"AI_PROJECT/backend/{fn}", f"/tmp/hf_space/{fn}")
           with open("/tmp/hf_space/requirements.txt", "w", encoding="utf-8") as f:
               f.write(textwrap.dedent("""\
