@@ -13,7 +13,7 @@ from flask_cors import CORS
 from PIL import Image
 from werkzeug.exceptions import RequestEntityTooLarge
 
-from gemini_service import GeminiServiceError, identify_with_gemini
+from gemini_service import GeminiServiceError, identify_crop_disease_with_gemini, identify_with_gemini
 from insect_metadata import CLASS_NAMES, INSECT_METADATA, get_insect_metadata
 from ml_pipeline import (
     ImageValidationError,
@@ -701,6 +701,45 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
         except Exception:
             logger.exception("Unhandled error in /analyze")
             return jsonify({"error": "Analysis failed", "message": "Internal server error."}), 500
+
+    @app.route("/analyze-disease", methods=["POST"])
+    def analyze_disease():
+        """Dedicated Crop Disease Detection endpoint using server-side Gemini Vision (never insect CNN)."""
+        try:
+            image, lang, opts = _extract_image_and_options()
+            jpeg_bytes = _image_to_jpeg_bytes(image)
+            import base64 as _b64
+
+            disease_res = identify_crop_disease_with_gemini(
+                _b64.b64encode(jpeg_bytes).decode("ascii"),
+                lang=lang,
+                crop=opts.get("crop"),
+                plant_part=opts.get("plant_part"),
+            )
+            response_payload = {"success": True, **disease_res}
+            try:
+                saved = store.save_identification(
+                    result=response_payload,
+                    image_bytes=jpeg_bytes,
+                    image_format="JPEG",
+                    crop=opts.get("crop") or disease_res.get("crop_name"),
+                    plant_part=opts.get("plant_part"),
+                    lang=lang,
+                )
+                response_payload["record_id"] = saved["id"]
+                response_payload["image_url"] = saved["image_url"]
+            except StorageError as exc:
+                logger.warning("Could not persist /analyze-disease record: %s", exc)
+            return jsonify(response_payload), 200
+        except RequestEntityTooLarge:
+            raise
+        except ImageValidationError as exc:
+            return jsonify({"error": "Invalid image", "message": str(exc)}), exc.status_code
+        except GeminiServiceError as exc:
+            return jsonify({"error": exc.code, "message": str(exc)}), exc.status_code
+        except Exception:
+            logger.exception("Unhandled error in /analyze-disease")
+            return jsonify({"error": "Disease analysis failed", "message": "Internal server error."}), 500
 
     @app.route("/api/preferences", methods=["GET", "PUT"])
     def api_preferences():
