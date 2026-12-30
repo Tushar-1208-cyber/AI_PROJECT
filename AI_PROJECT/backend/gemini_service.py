@@ -51,13 +51,13 @@ def _safe_upstream_error_detail(resp: requests.Response) -> str:
         return f"HTTP {resp.status_code}"
 
 
-def _call_gemini_vision_json(
-    prompt: str,
-    image_base64: str,
+def _post_gemini_json(
+    parts: Any,
     api_key: Optional[str] = None,
     model_name: Optional[str] = None,
+    max_output_tokens: int = 1024,
 ) -> Tuple[Dict[str, Any], str]:
-    """Call Gemini Vision API with bounded retries and return (parsed_json, model_used)."""
+    """Call Gemini generateContent API with bounded retries and return (parsed_json, model_used)."""
     key = (api_key if api_key is not None else os.environ.get("GEMINI_API_KEY", "")).strip()
     if not key or key == "YOUR_GEMINI_API_KEY_HERE":
         raise GeminiServiceError(
@@ -69,17 +69,10 @@ def _call_gemini_vision_json(
     model = (model_name or DEFAULT_GEMINI_MODEL).strip()
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     payload = {
-        "contents": [
-            {
-                "parts": [
-                    {"text": prompt},
-                    {"inline_data": {"mime_type": "image/jpeg", "data": image_base64}},
-                ]
-            }
-        ],
+        "contents": [{"parts": parts}],
         "generationConfig": {
             "temperature": 0.2,
-            "maxOutputTokens": 1024,
+            "maxOutputTokens": max_output_tokens,
             "responseMimeType": "application/json",
         },
     }
@@ -148,6 +141,24 @@ def _call_gemini_vision_json(
         raise GeminiServiceError("Invalid response format from Gemini API.", status_code=502, code="GEMINI_PARSE_ERROR") from exc
 
     return parsed, model
+
+
+def _call_gemini_vision_json(
+    prompt: str,
+    image_base64: str,
+    api_key: Optional[str] = None,
+    model_name: Optional[str] = None,
+) -> Tuple[Dict[str, Any], str]:
+    """Call Gemini Vision API with prompt + JPEG image and return (parsed_json, model_used)."""
+    return _post_gemini_json(
+        parts=[
+            {"text": prompt},
+            {"inline_data": {"mime_type": "image/jpeg", "data": image_base64}},
+        ],
+        api_key=api_key,
+        model_name=model_name,
+        max_output_tokens=1024,
+    )
 
 
 def identify_with_gemini(
@@ -358,4 +369,268 @@ def identify_crop_disease_with_gemini(
         **active,
         "translations": {"en": en_block, "hi": hi_block},
         "model_type": f"gemini_disease:{model}",
+    }
+
+
+def _normalize_advice_list(val: Any, fallback: list) -> list:
+    if isinstance(val, list):
+        cleaned = [str(item).strip() for item in val if str(item).strip()]
+        if cleaned:
+            return cleaned[:6]
+    elif isinstance(val, str) and val.strip():
+        return [val.strip()]
+    return list(fallback)
+
+
+def generate_treatment_advice_with_gemini(
+    source_type: str,
+    target_name: str,
+    crop: Optional[str] = None,
+    plant_part: Optional[str] = None,
+    severity: Optional[str] = None,
+    symptoms: Optional[str] = None,
+    analysis_details: Optional[str] = None,
+    confidence: Optional[float] = None,
+    is_uncertain: bool = False,
+    is_healthy: bool = False,
+    is_insect: Optional[bool] = None,
+    is_plant: Optional[bool] = None,
+    lang: str = "en",
+    api_key: Optional[str] = None,
+    model_name: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Generate IPM-first, safety-guarded agricultural treatment & prevention advice."""
+    src_type = "crop_disease" if str(source_type).strip().lower() == "crop_disease" else "insect"
+    clean_target = str(target_name or "").strip()
+    clean_crop = str(crop or "").strip()
+    clean_part = str(plant_part or "").strip()
+    clean_sev = str(severity or "").strip()
+    clean_sym = str(symptoms or "").strip()
+    clean_details = str(analysis_details or "").strip()
+
+    uncertain_flag = bool(is_uncertain) or not clean_target
+    if src_type == "insect" and is_insect is False:
+        uncertain_flag = True
+    if src_type == "crop_disease" and is_plant is False:
+        uncertain_flag = True
+    if clean_target.lower() in {"unknown", "uncertain", "not an insect", "unknown / not a plant image"}:
+        uncertain_flag = True
+
+    # Safety Guard 1: Healthy crop -> do NOT unnecessarily recommend treatment
+    if is_healthy and not uncertain_flag:
+        en_healthy = {
+            "summary": "The crop appears healthy with no clear disease or pest damage detected. No chemical or curative treatment is recommended.",
+            "immediate_actions": [
+                "Do not apply pesticides or fungicides unnecessarily when the plant shows no active symptoms.",
+                "Continue routine visual scouting once or twice a week."
+            ],
+            "treatment_recommendations": [
+                "No curative treatment is required at this time."
+            ],
+            "natural_methods": [
+                "Maintain beneficial garden/field biodiversity (ladybugs, hoverflies, spiders) by avoiding broad-spectrum sprays.",
+                "Support plant vigor with balanced watering and organic compost/mulch as appropriate for your soil."
+            ],
+            "prevention_methods": [
+                "Ensure proper spacing and airflow around plants to reduce humidity buildup.",
+                "Water at the base of the plant rather than overhead foliage when possible.",
+                "Keep field borders clean of weeds and decayed plant debris."
+            ],
+            "monitoring_instructions": [
+                "Inspect the undersides of young and lower leaves weekly for early spots, curling, or sap-sucking insects.",
+                "Re-scan with AgriPest if new spots, wilting, or pest clusters appear."
+            ],
+            "safety_precautions": [
+                "Avoid preventive chemical spraying on healthy plants, as it can harm beneficial insects and increase costs."
+            ],
+            "when_to_consult_expert": "Consult your local agricultural extension officer or Krishi Vigyan Kendra (KVK) if unexpected yellowing, wilting, or leaf spots develop later.",
+            "disclaimer": "AI screening indicates a healthy plant. Always verify field conditions locally before applying any agricultural input."
+        }
+        hi_healthy = {
+            "summary": "फसल स्वस्थ दिखाई दे रही है और किसी स्पष्ट रोग या कीट क्षति के लक्षण नहीं हैं। अभी किसी रासायनिक या उपचारात्मक छिड़काव की आवश्यकता नहीं है।",
+            "immediate_actions": [
+                "बिना लक्षणों के अनावश्यक कीटनाशक या फफूंदनाशी का छिड़काव न करें।",
+                "सप्ताह में एक या दो बार फसल की सामान्य निगरानी जारी रखें।"
+            ],
+            "treatment_recommendations": [
+                "वर्तमान में किसी उपचार की आवश्यकता नहीं है।"
+            ],
+            "natural_methods": [
+                "अनावश्यक रासायनिक छिड़काव से बचकर खेत में लाभकारी कीटों (जैसे लेडीबग, मकड़ियां) को सुरक्षित रखें।",
+                "मिट्टी की नमी और जैविक खाद/कम्पोस्ट का संतुलित प्रबंधन बनाए रखें।"
+            ],
+            "prevention_methods": [
+                "पौधों के बीच उचित दूरी और हवा का प्रवाह बनाए रखें।",
+                "संभव हो तो पत्तियों के ऊपर के बजाय पौधे की जड़ के पास सिंचाई करें।",
+                "खेत की मेड़ों को खरपतवार और सड़े हुए पौधों के अवशेषों से साफ रखें।"
+            ],
+            "monitoring_instructions": [
+                "हर सप्ताह नई और निचली पत्तियों के निचले हिस्से की जांच करें।",
+                "यदि नए धब्बे, मुरझाना या कीटों का समूह दिखे तो AgriPest से दोबारा जांच करें।"
+            ],
+            "safety_precautions": [
+                "स्वस्थ फसल पर अनावश्यक रासायनिक छिड़काव से बचें; इससे मित्र कीटों को नुकसान और खर्च बढ़ता है।"
+            ],
+            "when_to_consult_expert": "यदि बाद में पत्तियों का पीला पड़ना, मुरझाना या धब्बे दिखाई दें तो स्थानीय कृषि विज्ञान केंद्र (KVK) या कृषि अधिकारी से संपर्क करें।",
+            "disclaimer": "AI जांच में पौधा स्वस्थ दिखा है। किसी भी कृषि इनपुट के उपयोग से पहले खेत की वास्तविक स्थिति की पुष्टि करें।"
+        }
+        active = hi_healthy if lang == "hi" else en_healthy
+        return {
+            "advisory_status": "healthy_no_treatment",
+            "is_uncertain": False,
+            "is_healthy": True,
+            **active,
+            "translations": {"en": en_healthy, "hi": hi_healthy},
+            "model_type": "safety_guard_healthy",
+        }
+
+    # Safety Guard 2: Uncertain / unidentified pest or disease -> require confirmation before treatment
+    if uncertain_flag:
+        en_uncertain = {
+            "summary": "Identification is uncertain or could not be confirmed as a specific pest or crop disease. Do NOT apply treatments until the issue is verified.",
+            "immediate_actions": [
+                "Pause any pesticide or fungicide application until you confirm what is affecting the crop.",
+                "Capture a clearer, well-lit close-up photo focused directly on the insect or affected leaf."
+            ],
+            "treatment_recommendations": [
+                "Treatment cannot be safely recommended without a confirmed identification. Misidentifying a pest or disease can waste money and harm beneficial organisms."
+            ],
+            "natural_methods": [
+                "Keep the crop well-aerated and remove visibly dead or severely decayed debris only after checking it is not caused by a beneficial organism."
+            ],
+            "prevention_methods": [
+                "Maintain clean field hygiene and inspect neighboring plants to see whether symptoms are spreading."
+            ],
+            "monitoring_instructions": [
+                "Check 5-10 neighboring plants over the next 2-3 days to note whether damage is spreading, stationary, or caused by weather/water stress."
+            ],
+            "safety_precautions": [
+                "Never spray broad-spectrum chemicals on an unconfirmed problem.",
+                "Do not mix unverified home remedies or unknown chemicals."
+            ],
+            "when_to_consult_expert": "Show the plant sample or clear close-up photos to your local agricultural extension officer or Krishi Vigyan Kendra (KVK) before taking treatment action.",
+            "disclaimer": "AI could not reliably confirm the pest or disease. Confirm locally before any treatment."
+        }
+        hi_uncertain = {
+            "summary": "पहचान अनिश्चित है या किसी विशिष्ट कीट/रोग की पुष्टि नहीं हो सकी। सटीक पुष्टि से पहले कोई भी उपचार न करें।",
+            "immediate_actions": [
+                "समस्या की पुष्टि होने तक किसी भी कीटनाशक या फफूंदनाशी का छिड़काव रोकें।",
+                "अच्छी रोशनी में कीट या प्रभावित पत्ती की स्पष्ट, नजदीकी फोटो लेकर दोबारा जांच करें।"
+            ],
+            "treatment_recommendations": [
+                "पुष्ट पहचान के बिना सुरक्षित उपचार की सलाह नहीं दी जा सकती। गलत पहचान से अनावश्यक खर्च और मित्र कीटों को नुकसान हो सकता है।"
+            ],
+            "natural_methods": [
+                "फसल में हवा का संचार बनाए रखें और केवल जांच के बाद ही अत्यधिक सड़े-गले हिस्से हटाएं।"
+            ],
+            "prevention_methods": [
+                "खेत में स्वच्छता रखें और देखें कि क्या आसपास के पौधों में भी यही लक्षण फैल रहे हैं।"
+            ],
+            "monitoring_instructions": [
+                "अगले 2-3 दिनों में 5-10 आसपास के पौधों का निरीक्षण करें कि लक्षण बढ़ रहे हैं या मौसम/सिंचाई के कारण हैं।"
+            ],
+            "safety_precautions": [
+                "अपुष्ट समस्या पर कभी भी रासायनिक छिड़काव न करें।",
+                "असत्यापित घरेलू नुस्खे या अज्ञात रसायन न मिलाएं।"
+            ],
+            "when_to_consult_expert": "उपचार शुरू करने से पहले प्रभावित पौधे का नमूना या स्पष्ट फोटो स्थानीय कृषि अधिकारी या कृषि विज्ञान केंद्र (KVK) को दिखाएं।",
+            "disclaimer": "AI कीट या रोग की निश्चित पुष्टि नहीं कर सका। उपचार से पहले स्थानीय स्तर पर पुष्टि अवश्य करें।"
+        }
+        active = hi_uncertain if lang == "hi" else en_uncertain
+        return {
+            "advisory_status": "uncertain_confirm_first",
+            "is_uncertain": True,
+            "is_healthy": False,
+            **active,
+            "translations": {"en": en_uncertain, "hi": hi_uncertain},
+            "model_type": "safety_guard_uncertain",
+        }
+
+    # Confirmed pest or disease -> call Gemini for IPM-first structured advice
+    conf_str = f"{confidence * 100:.1f}%" if isinstance(confidence, (int, float)) else "Not quantified"
+    prompt = (
+        "You are an agricultural Integrated Pest Management (IPM) advisor for farmers.\n"
+        f"Detection Type: {'Crop Disease' if src_type == 'crop_disease' else 'Insect / Pest'}\n"
+        f"Identified Target: {clean_target}\n"
+        f"Crop: {clean_crop or 'Not specified'}\n"
+        f"Affected Part: {clean_part or 'Not specified'}\n"
+        f"Severity / Status: {clean_sev or 'Not specified'}\n"
+        f"Symptoms / Notes: {clean_sym or 'Not specified'}\n"
+        f"Additional Context: {clean_details or 'None'}\n"
+        f"AI Confidence: {conf_str}\n\n"
+        "STRICT AGRICULTURAL SAFETY RULES:\n"
+        "1. Prioritize Integrated Pest Management (IPM): cultural, mechanical, and biological/natural methods FIRST.\n"
+        "2. NEVER invent pesticide/fungicide brand names, chemical dosages, concentrations, mixing ratios, or spray intervals.\n"
+        "3. If mentioning chemical options at all, state ONLY that farmers should use locally government-approved products and strictly follow the official product label and local KVK / agricultural extension advice.\n"
+        "4. NEVER recommend dangerous or unverified home remedies (no bleach, kerosene, detergent-fuel mixes, etc.).\n"
+        "5. Do NOT guarantee 100% treatment effectiveness; clearly communicate that field verification is important.\n"
+        "6. If the detected insect is beneficial (e.g., Ladybug, Bee), advise protecting it and NOT spraying.\n"
+        "Return ONLY a single valid JSON object with BOTH English ('en') and Hindi ('hi') blocks:\n"
+        '{"en": {"summary": "...", '
+        '"immediate_actions": ["...", "..."], '
+        '"treatment_recommendations": ["...", "..."], '
+        '"natural_methods": ["...", "..."], '
+        '"prevention_methods": ["...", "..."], '
+        '"monitoring_instructions": ["...", "..."], '
+        '"safety_precautions": ["...", "..."], '
+        '"when_to_consult_expert": "...", '
+        '"disclaimer": "..."}, '
+        '"hi": {"summary": "...", '
+        '"immediate_actions": ["...", "..."], '
+        '"treatment_recommendations": ["...", "..."], '
+        '"natural_methods": ["...", "..."], '
+        '"prevention_methods": ["...", "..."], '
+        '"monitoring_instructions": ["...", "..."], '
+        '"safety_precautions": ["...", "..."], '
+        '"when_to_consult_expert": "...", '
+        '"disclaimer": "..."}}'
+    )
+
+    parsed, model = _post_gemini_json(
+        parts=[{"text": prompt}],
+        api_key=api_key,
+        model_name=model_name,
+        max_output_tokens=1600,
+    )
+
+    def _build_advice_lang(block: Any, fallback_block: Dict[str, Any], lang_key: str) -> Dict[str, Any]:
+        src = block if isinstance(block, dict) else {}
+        is_hi = lang_key == "hi"
+        def_summary = (
+            f"{clean_target} के लिए एकीकृत कीट/रोग प्रबंधन (IPM) पर आधारित प्रारंभिक सलाह।"
+            if is_hi
+            else f"Preliminary Integrated Pest Management (IPM) guidance for {clean_target}."
+        )
+        def_imm = ["प्रभावित पौधों की तुरंत जांच करें और नुकसान की सीमा नोट करें।"] if is_hi else ["Inspect affected plants immediately and assess how widespread the issue is."]
+        def_treat = ["गैर-रासायनिक और जैविक तरीकों को प्राथमिकता दें; आवश्यकता होने पर केवल स्थानीय रूप से स्वीकृत उत्पाद और आधिकारिक लेबल निर्देशों का पालन करें।"] if is_hi else ["Prioritize mechanical and biological IPM controls first; if intervention is needed, use only locally approved products and follow official label directions."]
+        def_nat = ["मित्र कीटों को सुरक्षित रखें और अत्यधिक प्रभावित हिस्सों को सावधानीपूर्वक हटाएं।"] if is_hi else ["Preserve beneficial predators and carefully remove heavily affected plant parts away from healthy crops."]
+        def_prev = ["फसल चक्र, उचित दूरी और खेत की स्वच्छता अपनाएं।"] if is_hi else ["Practice crop rotation, proper plant spacing, and clean field sanitation."]
+        def_mon = ["अगले 5-7 दिनों तक पत्तियों के निचले हिस्से और नए लक्षणों की नियमित निगरानी करें।"] if is_hi else ["Scout leaf undersides and new growth every 3-5 days to track whether the issue increases or stabilizes."]
+        def_safe = ["किसी भी कृषि इनपुट के उपयोग से पहले आधिकारिक लेबल पढ़ें और सुरक्षा उपकरण पहनें।"] if is_hi else ["Always read official product labels, wear protective gear if handling inputs, and never invent chemical dosages."]
+        def_expert = "यदि प्रकोप तेजी से बढ़ रहा हो या पहचान में संदेह हो तो स्थानीय कृषि विज्ञान केंद्र (KVK) या कृषि अधिकारी से परामर्श करें।" if is_hi else "Consult your local agricultural extension officer or Krishi Vigyan Kendra (KVK) if symptoms spread rapidly or before applying any chemical control."
+        def_disc = "यह AI द्वारा दी गई प्रारंभिक IPM सलाह है और उपचार की गारंटी नहीं देती; खेत में लागू करने से पहले स्थानीय विशेषज्ञ से पुष्टि करें।" if is_hi else "This is AI-assisted IPM guidance and does not guarantee outcomes. Confirm field diagnosis locally and follow official labels."
+
+        return {
+            "summary": str(src.get("summary") or fallback_block.get("summary") or def_summary),
+            "immediate_actions": _normalize_advice_list(src.get("immediate_actions"), fallback_block.get("immediate_actions") or def_imm),
+            "treatment_recommendations": _normalize_advice_list(src.get("treatment_recommendations"), fallback_block.get("treatment_recommendations") or def_treat),
+            "natural_methods": _normalize_advice_list(src.get("natural_methods"), fallback_block.get("natural_methods") or def_nat),
+            "prevention_methods": _normalize_advice_list(src.get("prevention_methods"), fallback_block.get("prevention_methods") or def_prev),
+            "monitoring_instructions": _normalize_advice_list(src.get("monitoring_instructions"), fallback_block.get("monitoring_instructions") or def_mon),
+            "safety_precautions": _normalize_advice_list(src.get("safety_precautions"), fallback_block.get("safety_precautions") or def_safe),
+            "when_to_consult_expert": str(src.get("when_to_consult_expert") or fallback_block.get("when_to_consult_expert") or def_expert),
+            "disclaimer": str(src.get("disclaimer") or fallback_block.get("disclaimer") or def_disc),
+        }
+
+    en_block = _build_advice_lang(parsed.get("en"), parsed, "en")
+    hi_block = _build_advice_lang(parsed.get("hi"), en_block, "hi")
+    active = hi_block if lang == "hi" else en_block
+
+    return {
+        "advisory_status": "ipm_advice_ready",
+        "is_uncertain": False,
+        "is_healthy": False,
+        **active,
+        "translations": {"en": en_block, "hi": hi_block},
+        "model_type": f"gemini_advisor:{model}",
     }
