@@ -48,7 +48,15 @@ DEFAULT_CANDIDATE_MODEL_PATH = os.path.normpath(
 )
 DEFAULT_MODEL_PATH = DEFAULT_CANDIDATE_MODEL_PATH
 FRONTEND_DIR = os.path.normpath(os.path.join(BASE_DIR, "..", "ai"))
-SAFE_FRONTEND_FILES = {"index.html", "styles.css", "script.js", "config.js"}
+SAFE_FRONTEND_FILES = {
+    "index.html",
+    "styles.css",
+    "script.js",
+    "config.js",
+    "manifest.webmanifest",
+    "offline.html",
+    "sw.js",
+}
 
 
 def _load_dotenv_if_present() -> None:
