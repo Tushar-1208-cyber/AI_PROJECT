@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title data-en="AgriPest - AI-Powered Pest Detection for Farmers" data-hi="AgriPest - किसानों के लिए AI-संचालित कीट पहचान">AgriPest - AI-Powered Pest Detection for Farmers</title>
-    <link rel="stylesheet" href="styles.css?v=13">
+    <link rel="stylesheet" href="styles.css?v=14">
 </head>
 <body>
     <header class="header">
@@ -29,6 +29,7 @@
                     <li><a href="#identify" data-en="Identify" data-hi="पहचानें">Identify</a></li>
                     <li><a href="#disease" data-en="Disease Check" data-hi="रोग जांच">Disease Check</a></li>
                     <li><a href="#advisor" data-en="Treatment" data-hi="उपचार सलाह">Treatment</a></li>
+                    <li><a href="#weather" data-en="Weather Risk" data-hi="मौसम जोखिम">Weather Risk</a></li>
                     <li><a href="#gallery" data-en="Gallery" data-hi="गैलरी">Gallery</a></li>
                     <li><a href="#about" data-en="About" data-hi="के बारे में">About</a></li>
                     <li class="mobile-only-cta"><button type="button" class="btn-primary start-btn" data-en="Start Identifying →" data-hi="पहचान शुरू करें →">Start Identifying →</button></li>
@@ -570,6 +571,132 @@
             </div>
         </section>
 
+        <!-- Weather-Based Pest Risk Alerts Section -->
+        <section id="weather" class="weather-section">
+            <div class="container">
+                <div class="history-header">
+                    <div>
+                        <h2 class="section-title" data-en="Weather-Based Pest Risk Alerts" data-hi="मौसम आधारित कीट जोखिम चेतावनी">Weather-Based Pest Risk Alerts</h2>
+                        <p class="section-subtitle" data-en="Real-time Open-Meteo weather &amp; 5-day forecast to screen potential crop pest and disease risks." data-hi="संभावित फसल कीट और रोग जोखिम की जांच के लिए लाइव Open-Meteo मौसम और 5-दिन का पूर्वानुमान।">Real-time Open-Meteo weather &amp; 5-day forecast to screen potential crop pest and disease risks.</p>
+                    </div>
+                    <div class="advisor-toolbar">
+                        <button type="button" class="btn-secondary" id="refreshWeatherBtn" style="display: none;" data-en="Refresh Weather" data-hi="मौसम रिफ्रेश करें">Refresh Weather</button>
+                    </div>
+                </div>
+
+                <div class="weather-controls-card">
+                    <div class="crop-context-grid">
+                        <div class="context-field">
+                            <label for="weatherLocationInput" data-en="Location (City, District, or State)" data-hi="स्थान (शहर, जिला या राज्य)">Location (City, District, or State)</label>
+                            <div class="weather-location-row">
+                                <input type="text" id="weatherLocationInput" class="weather-text-input" placeholder="e.g., Nashik, Pune, Lucknow" aria-label="Enter city, district, or state">
+                                <button type="button" class="btn-secondary" id="useLocationBtn" data-en="Use My Location" data-hi="मेरा स्थान उपयोग करें">Use My Location</button>
+                            </div>
+                        </div>
+                        <div class="context-field">
+                            <label for="weatherCropSelect" data-en="Select Crop" data-hi="फसल चुनें">Select Crop</label>
+                            <select id="weatherCropSelect" aria-label="Select crop for weather pest risk">
+                                <option value="Tomato" data-en="Tomato" data-hi="टमाटर">Tomato</option>
+                                <option value="Potato" data-en="Potato" data-hi="आलू">Potato</option>
+                                <option value="Rice" data-en="Rice" data-hi="धान">Rice</option>
+                                <option value="Wheat" data-en="Wheat" data-hi="गेहूं">Wheat</option>
+                                <option value="Maize" data-en="Maize" data-hi="मक्का">Maize</option>
+                                <option value="Cotton" data-en="Cotton" data-hi="कपास">Cotton</option>
+                                <option value="Chilli" data-en="Chilli" data-hi="मिर्च">Chilli</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="weather-action-row">
+                        <button type="button" class="btn-primary" id="checkWeatherRiskBtn" data-en="Check Weather &amp; Pest Risk" data-hi="मौसम और कीट जोखिम जांचें">Check Weather &amp; Pest Risk</button>
+                    </div>
+                </div>
+
+                <div id="weatherLoading" class="system-status-banner info" role="status" style="display: none;" data-en="Fetching live weather and assessing potential pest risk..." data-hi="लाइव मौसम डेटा और संभावित कीट जोखिम का आकलन किया जा रहा है...">Fetching live weather and assessing potential pest risk...</div>
+
+                <div class="inline-error-banner" id="weatherErrorBanner" role="alert" style="display: none;">
+                    <span id="weatherErrorText"></span>
+                    <button type="button" class="btn-secondary retry-btn" id="weatherRetryBtn" data-en="Retry" data-hi="पुनः प्रयास करें">Retry</button>
+                </div>
+
+                <div id="weatherDashboardCard" class="advisor-results-card" style="display: none;">
+                    <div class="advisor-context-bar">
+                        <div class="advisor-context-meta">
+                            <h3 id="weatherLocationTitle">-</h3>
+                            <p id="weatherTimestamp">-</p>
+                        </div>
+                        <span class="status-badge" id="weatherRiskBadge" style="display: none;"></span>
+                    </div>
+
+                    <div class="weather-current-grid">
+                        <div class="weather-stat-box">
+                            <span class="label" data-en="Condition" data-hi="मौसम स्थिति">Condition</span>
+                            <strong id="weatherConditionText">-</strong>
+                        </div>
+                        <div class="weather-stat-box">
+                            <span class="label" data-en="Temperature" data-hi="तापमान">Temperature</span>
+                            <strong id="weatherTempVal">-</strong>
+                        </div>
+                        <div class="weather-stat-box">
+                            <span class="label" data-en="Humidity" data-hi="नमी">Humidity</span>
+                            <strong id="weatherHumidityVal">-</strong>
+                        </div>
+                        <div class="weather-stat-box">
+                            <span class="label" data-en="Rainfall / Prob." data-hi="वर्षा / संभावना">Rainfall / Prob.</span>
+                            <strong id="weatherRainVal">-</strong>
+                        </div>
+                        <div class="weather-stat-box">
+                            <span class="label" data-en="Wind Speed" data-hi="हवा की गति">Wind Speed</span>
+                            <strong id="weatherWindVal">-</strong>
+                        </div>
+                    </div>
+
+                    <div class="weather-forecast-block">
+                        <div class="weather-forecast-head">
+                            <h4 data-en="Upcoming 5-Day Forecast" data-hi="आगामी 5-दिन का पूर्वानुमान">Upcoming 5-Day Forecast</h4>
+                            <span id="weatherPeriodText" class="weather-period-text">-</span>
+                        </div>
+                        <div id="weatherForecastList" class="forecast-grid"></div>
+                        <p class="weather-attribution" data-en="Weather data provided by Open-Meteo.com (CC BY 4.0)." data-hi="मौसम डेटा Open-Meteo.com (CC BY 4.0) द्वारा प्रदान किया गया।">Weather data provided by Open-Meteo.com (CC BY 4.0).</p>
+                    </div>
+
+                    <p id="weatherRiskSummary" class="advisor-summary">-</p>
+
+                    <div class="advisor-grid">
+                        <div class="advisor-card">
+                            <h4 data-en="Potential Pest / Disease Risks" data-hi="संभावित कीट / रोग जोखिम">Potential Pest / Disease Risks</h4>
+                            <ul id="weatherPotentialRisksList"></ul>
+                        </div>
+                        <div class="advisor-card">
+                            <h4 data-en="Contributing Weather Conditions" data-hi="जोखिम बढ़ाने वाली मौसम स्थितियाँ">Contributing Weather Conditions</h4>
+                            <ul id="weatherContributingList"></ul>
+                        </div>
+                        <div class="advisor-card">
+                            <h4 data-en="Preventive Actions (IPM)" data-hi="रोकथाम के उपाय (IPM)">Preventive Actions (IPM)</h4>
+                            <ul id="weatherPreventiveList"></ul>
+                        </div>
+                        <div class="advisor-card">
+                            <h4 data-en="Monitoring Recommendations" data-hi="निगरानी सुझाव">Monitoring Recommendations</h4>
+                            <ul id="weatherMonitoringList"></ul>
+                        </div>
+                        <div class="advisor-card advisor-card-wide">
+                            <h4 data-en="When to Consult an Agricultural Expert" data-hi="कृषि विशेषज्ञ से कब संपर्क करें">When to Consult an Agricultural Expert</h4>
+                            <p id="weatherExpertText">-</p>
+                        </div>
+                    </div>
+
+                    <div class="advisor-disclaimer" role="note">
+                        <strong>⚠ </strong><span id="weatherDisclaimer">-</span>
+                    </div>
+                </div>
+
+                <div class="saved-advice-block">
+                    <h3 class="saved-advice-heading" data-en="Saved Weather Risk Assessments" data-hi="सहेजे गए मौसम जोखिम आकलन">Saved Weather Risk Assessments</h3>
+                    <p id="savedWeatherEmpty" class="history-empty" data-en="No saved weather assessments yet." data-hi="अभी तक कोई मौसम जोखिम आकलन सहेजा नहीं गया है।">No saved weather assessments yet.</p>
+                    <div id="savedWeatherList" class="saved-advice-grid"></div>
+                </div>
+            </div>
+        </section>
+
         <!-- Prediction History Section -->
         <section id="history" class="history-section">
             <div class="container">
@@ -625,7 +752,7 @@
         </div>
     </footer>
 
-    <script src="config.js?v=13"></script>
-    <script src="script.js?v=13"></script>
+    <script src="config.js?v=14"></script>
+    <script src="script.js?v=14"></script>
 </body>
 </html>
