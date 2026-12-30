@@ -5,7 +5,7 @@ import logging
 import os
 import re
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 import requests
 
@@ -51,15 +51,13 @@ def _safe_upstream_error_detail(resp: requests.Response) -> str:
         return f"HTTP {resp.status_code}"
 
 
-def identify_with_gemini(
+def _call_gemini_vision_json(
+    prompt: str,
     image_base64: str,
-    lang: str = "en",
-    crop: Optional[str] = None,
-    plant_part: Optional[str] = None,
     api_key: Optional[str] = None,
     model_name: Optional[str] = None,
-) -> Dict[str, Any]:
-    """Call Gemini API from the backend with bounded retries for transient 503/5xx errors."""
+) -> Tuple[Dict[str, Any], str]:
+    """Call Gemini Vision API with bounded retries and return (parsed_json, model_used)."""
     key = (api_key if api_key is not None else os.environ.get("GEMINI_API_KEY", "")).strip()
     if not key or key == "YOUR_GEMINI_API_KEY_HERE":
         raise GeminiServiceError(
@@ -69,23 +67,6 @@ def identify_with_gemini(
         )
 
     model = (model_name or DEFAULT_GEMINI_MODEL).strip()
-    crop_ctx = f" Crop context: {crop.strip()}." if crop and crop.strip() else ""
-    part_ctx = f" Affected plant part: {plant_part.strip()}." if plant_part and plant_part.strip() else ""
-
-    prompt = (
-        "This is an agricultural pest identification system. Analyze the image."
-        f"{crop_ctx}{part_ctx} "
-        "If the image does NOT show an insect/arachnid or is too blurry/unrelated to identify, set is_insect to false, "
-        "en.name to 'Unknown / Not an Insect', and hi.name to 'अज्ञात / कीट नहीं है'. "
-        "Keep 'scientific' in standard Latin taxonomy (do NOT translate Latin scientific names). "
-        "Do NOT invent chemical pesticide dosages; provide safe general Integrated Pest Management (IPM) guidance "
-        "and advise consulting local agricultural extension services. "
-        "Return ONLY a single valid JSON object containing BOTH English ('en') and Hindi ('hi') translations:\n"
-        '{"is_insect": true, "scientific": "...", "status_code": "harmful|beneficial|variable|unknown", '
-        '"en": {"name": "...", "family": "...", "habitat": "...", "harmful": "Yes - Harmful / No - Beneficial / Variable", "recommendation": "...", "prevention": "...", "description": "..."}, '
-        '"hi": {"name": "...", "family": "...", "habitat": "...", "harmful": "हाँ - हानिकारक / नहीं - लाभकारी / प्रजाति पर निर्भर", "recommendation": "...", "prevention": "...", "description": "..."}}'
-    )
-
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     payload = {
         "contents": [
@@ -166,6 +147,37 @@ def identify_with_gemini(
         logger.warning("Gemini response parsing failed: %s", exc)
         raise GeminiServiceError("Invalid response format from Gemini API.", status_code=502, code="GEMINI_PARSE_ERROR") from exc
 
+    return parsed, model
+
+
+def identify_with_gemini(
+    image_base64: str,
+    lang: str = "en",
+    crop: Optional[str] = None,
+    plant_part: Optional[str] = None,
+    api_key: Optional[str] = None,
+    model_name: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Call Gemini API from the backend with bounded retries for transient 503/5xx errors."""
+    crop_ctx = f" Crop context: {crop.strip()}." if crop and crop.strip() else ""
+    part_ctx = f" Affected plant part: {plant_part.strip()}." if plant_part and plant_part.strip() else ""
+
+    prompt = (
+        "This is an agricultural pest identification system. Analyze the image."
+        f"{crop_ctx}{part_ctx} "
+        "If the image does NOT show an insect/arachnid or is too blurry/unrelated to identify, set is_insect to false, "
+        "en.name to 'Unknown / Not an Insect', and hi.name to 'अज्ञात / कीट नहीं है'. "
+        "Keep 'scientific' in standard Latin taxonomy (do NOT translate Latin scientific names). "
+        "Do NOT invent chemical pesticide dosages; provide safe general Integrated Pest Management (IPM) guidance "
+        "and advise consulting local agricultural extension services. "
+        "Return ONLY a single valid JSON object containing BOTH English ('en') and Hindi ('hi') translations:\n"
+        '{"is_insect": true, "scientific": "...", "status_code": "harmful|beneficial|variable|unknown", '
+        '"en": {"name": "...", "family": "...", "habitat": "...", "harmful": "Yes - Harmful / No - Beneficial / Variable", "recommendation": "...", "prevention": "...", "description": "..."}, '
+        '"hi": {"name": "...", "family": "...", "habitat": "...", "harmful": "हाँ - हानिकारक / नहीं - लाभकारी / प्रजाति पर निर्भर", "recommendation": "...", "prevention": "...", "description": "..."}}'
+    )
+
+    parsed, model = _call_gemini_vision_json(prompt, image_base64, api_key=api_key, model_name=model_name)
+
     is_insect = bool(parsed.get("is_insect", True))
     scientific = str(parsed.get("scientific") or "N/A")
     status_code = "unknown" if not is_insect else str(parsed.get("status_code") or "").lower()
@@ -206,4 +218,144 @@ def identify_with_gemini(
         **active,
         "translations": {"en": en_block, "hi": hi_block},
         "model_type": f"gemini:{model}",
+    }
+
+
+def identify_crop_disease_with_gemini(
+    image_base64: str,
+    lang: str = "en",
+    crop: Optional[str] = None,
+    plant_part: Optional[str] = None,
+    api_key: Optional[str] = None,
+    model_name: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Analyze a crop/leaf image for plant diseases using Gemini Vision (never uses insect CNN)."""
+    crop_ctx = f" User-selected crop: {crop.strip()}." if crop and crop.strip() else ""
+    part_ctx = f" Affected plant part: {plant_part.strip()}." if plant_part and plant_part.strip() else ""
+
+    prompt = (
+        "You are an agricultural plant pathology assistant. Analyze this crop/leaf image for plant diseases."
+        f"{crop_ctx}{part_ctx} "
+        "Initially supported focus crops include Tomato, Potato, Rice, Wheat, Maize, Cotton, and Chilli, "
+        "though other clearly visible crops may be noted cautiously. "
+        "CRITICAL SAFETY RULES:\n"
+        "1. If the image does NOT show a plant, crop, leaf, stem, or fruit, OR is too blurry/ambiguous to inspect, "
+        "set is_plant to false, is_healthy to false, is_uncertain to true, severity_code to 'uncertain', "
+        "en.disease_name to 'Unknown / Not a Plant Image', and hi.disease_name to 'अज्ञात / पौधे की छवि नहीं है'.\n"
+        "2. If the plant/leaf appears healthy with no clear disease symptoms, set is_plant to true, is_healthy to true, "
+        "is_uncertain to false, severity_code to 'healthy', en.disease_name to 'Healthy Crop / No Disease Detected', "
+        "and hi.disease_name to 'स्वस्थ फसल / कोई रोग नहीं दिखा'.\n"
+        "3. Never invent disease names when visual evidence is insufficient; set is_uncertain to true and severity_code to 'uncertain'.\n"
+        "4. Do NOT invent chemical fungicide/pesticide dosages. Give safe general IPM and diagnostic next steps "
+        "(such as consulting a local agricultural extension officer / Krishi Vigyan Kendra).\n"
+        "5. Keep scientific pathogen names in Latin (do not translate Latin names).\n"
+        "Return ONLY a single valid JSON object with BOTH English ('en') and Hindi ('hi') translations:\n"
+        '{"is_plant": true, "is_healthy": false, "is_uncertain": false, '
+        '"severity_code": "low|moderate|high|healthy|uncertain", '
+        '"scientific": "Latin pathogen name or N/A", '
+        '"en": {"crop_name": "...", "disease_name": "...", "disease_category": "Fungal|Bacterial|Viral|Nutrient Deficiency|Pest Damage|Healthy|Uncertain", '
+        '"symptoms": "...", "causes": "...", "severity": "Low|Moderate|High|Healthy|Uncertain", '
+        '"confidence_note": "...", "next_steps": "..."}, '
+        '"hi": {"crop_name": "...", "disease_name": "...", "disease_category": "...", '
+        '"symptoms": "...", "causes": "...", "severity": "कम|मध्यम|गंभीर|स्वस्थ|अनिश्चित", '
+        '"confidence_note": "...", "next_steps": "..."}}'
+    )
+
+    parsed, model = _call_gemini_vision_json(prompt, image_base64, api_key=api_key, model_name=model_name)
+
+    is_plant = bool(parsed.get("is_plant", True))
+    is_healthy = bool(parsed.get("is_healthy", False)) and is_plant
+    is_uncertain = bool(parsed.get("is_uncertain", False)) or (not is_plant)
+    raw_sev = str(parsed.get("severity_code") or "uncertain").strip().lower()
+    if not is_plant or is_uncertain:
+        severity_code = "uncertain"
+    elif is_healthy:
+        severity_code = "healthy"
+    elif raw_sev in ("low", "moderate", "high"):
+        severity_code = raw_sev
+    else:
+        severity_code = "uncertain"
+
+    scientific = str(parsed.get("scientific") or "N/A")
+
+    sev_en_map = {"low": "Low", "moderate": "Moderate", "high": "High", "healthy": "Healthy", "uncertain": "Uncertain"}
+    sev_hi_map = {"low": "कम", "moderate": "मध्यम", "high": "गंभीर", "healthy": "स्वस्थ", "uncertain": "अनिश्चित"}
+    status_code_map = {"low": "variable", "moderate": "harmful", "high": "harmful", "healthy": "beneficial", "uncertain": "unknown"}
+
+    def _build_disease_lang(block: Any, fallback_block: Dict[str, Any], lang_key: str) -> Dict[str, Any]:
+        src = block if isinstance(block, dict) else {}
+        if not is_plant:
+            default_disease = "अज्ञात / पौधे की छवि नहीं है" if lang_key == "hi" else "Unknown / Not a Plant Image"
+            default_crop = "लागू नहीं" if lang_key == "hi" else "N/A"
+            default_cat = "अनिश्चित" if lang_key == "hi" else "Uncertain"
+        elif is_healthy:
+            default_disease = "स्वस्थ फसल / कोई रोग नहीं दिखा" if lang_key == "hi" else "Healthy Crop / No Disease Detected"
+            default_crop = crop.strip() if crop and crop.strip() else ("पहचाना गया पौधा" if lang_key == "hi" else "Identified Crop")
+            default_cat = "स्वस्थ" if lang_key == "hi" else "Healthy"
+        elif is_uncertain:
+            default_disease = "अनिश्चित / अस्पष्ट रोग लक्षण" if lang_key == "hi" else "Uncertain / Ambiguous Symptoms"
+            default_crop = crop.strip() if crop and crop.strip() else ("अनिश्चित" if lang_key == "hi" else "Uncertain")
+            default_cat = "अनिश्चित" if lang_key == "hi" else "Uncertain"
+        else:
+            default_disease = "अज्ञात फसल रोग" if lang_key == "hi" else "Unidentified Crop Disease"
+            default_crop = crop.strip() if crop and crop.strip() else ("अनिश्चित" if lang_key == "hi" else "Uncertain")
+            default_cat = "अनिश्चित" if lang_key == "hi" else "Uncertain"
+
+        sev_label = sev_hi_map[severity_code] if lang_key == "hi" else sev_en_map[severity_code]
+        default_steps = (
+            "प्रभावित पत्तियों की नजदीकी जांच करें और सटीक निदान के लिए स्थानीय कृषि विज्ञान केंद्र (KVK) या कृषि विशेषज्ञ से सलाह लें।"
+            if lang_key == "hi"
+            else "Inspect affected leaves closely and consult your local agricultural extension officer or Krishi Vigyan Kendra for confirmed diagnosis."
+        )
+        default_sym = "कोई स्पष्ट रोग लक्षण नहीं।" if (is_healthy and lang_key == "hi") else (
+            "No visible disease symptoms." if is_healthy else ("अस्पष्ट या अपर्याप्त लक्षण।" if lang_key == "hi" else "Unclear or insufficient visual symptoms.")
+        )
+        default_causes = "लागू नहीं" if is_healthy else ("अनिश्चित" if lang_key == "hi" else "Uncertain")
+        default_conf = (
+            "सीमित दृश्य साक्ष्य — केवल प्रारंभिक मार्गदर्शन के लिए उपयोग करें।"
+            if lang_key == "hi"
+            else "Visual screening only — confirm locally before treatment."
+        )
+
+        disease_name = str(src.get("disease_name") or fallback_block.get("disease_name") or default_disease)
+        crop_name = str(src.get("crop_name") or fallback_block.get("crop_name") or default_crop)
+        disease_category = str(src.get("disease_category") or fallback_block.get("disease_category") or default_cat)
+        symptoms = str(src.get("symptoms") or fallback_block.get("symptoms") or default_sym)
+        causes = str(src.get("causes") or fallback_block.get("causes") or default_causes)
+        confidence_note = str(src.get("confidence_note") or fallback_block.get("confidence_note") or default_conf)
+        next_steps = str(src.get("next_steps") or fallback_block.get("next_steps") or default_steps)
+
+        return {
+            "crop_name": crop_name,
+            "disease_name": disease_name,
+            "disease_category": disease_category,
+            "symptoms": symptoms,
+            "causes": causes,
+            "severity": sev_label,
+            "severity_code": severity_code,
+            "confidence_note": confidence_note,
+            "next_steps": next_steps,
+            # Compatibility fields for shared history & localization
+            "name": disease_name,
+            "scientific": scientific,
+            "harmful": f"{('गंभीरता' if lang_key == 'hi' else 'Severity')}: {sev_label}",
+            "status_code": status_code_map[severity_code],
+            "recommendation": next_steps,
+            "description": symptoms,
+        }
+
+    en_block = _build_disease_lang(parsed.get("en"), parsed, "en")
+    hi_block = _build_disease_lang(parsed.get("hi"), en_block, "hi")
+    active = hi_block if lang == "hi" else en_block
+
+    return {
+        "analysis_type": "crop_disease",
+        "is_plant": is_plant,
+        "is_healthy": is_healthy,
+        "is_uncertain": is_uncertain,
+        "is_insect": False,
+        "severity_code": severity_code,
+        **active,
+        "translations": {"en": en_block, "hi": hi_block},
+        "model_type": f"gemini_disease:{model}",
     }
