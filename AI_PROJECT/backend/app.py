@@ -13,7 +13,12 @@ from flask_cors import CORS
 from PIL import Image
 from werkzeug.exceptions import RequestEntityTooLarge
 
-from gemini_service import GeminiServiceError, identify_crop_disease_with_gemini, identify_with_gemini
+from gemini_service import (
+    GeminiServiceError,
+    generate_treatment_advice_with_gemini,
+    identify_crop_disease_with_gemini,
+    identify_with_gemini,
+)
 from insect_metadata import CLASS_NAMES, INSECT_METADATA, get_insect_metadata
 from ml_pipeline import (
     ImageValidationError,
@@ -775,6 +780,115 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
             removed = store.delete_identification(record_id)
             if not removed:
                 return jsonify({"error": "Not found", "message": "Identification record not found."}), 404
+            return jsonify({"success": True}), 200
+        except StorageError as exc:
+            return jsonify({"error": "Storage error", "message": str(exc)}), 500
+
+    @app.route("/api/treatment-advice", methods=["GET", "POST"])
+    def api_treatment_advice():
+        try:
+            if request.method == "GET":
+                ident_id = request.args.get("identification_id", type=int)
+                items = store.list_treatment_advice(identification_id=ident_id)
+                return jsonify({"success": True, "advice_list": items}), 200
+
+            body = request.get_json(silent=True)
+            if not isinstance(body, dict):
+                return jsonify({"error": "Invalid request", "message": "JSON object required."}), 400
+
+            source_type = str(body.get("source_type") or "insect").strip().lower()
+            if source_type not in {"insect", "crop_disease"}:
+                return jsonify({"error": "Invalid source_type", "message": "source_type must be 'insect' or 'crop_disease'."}), 400
+
+            target_name = str(body.get("target_name") or "").strip()
+            is_uncertain = bool(body.get("is_uncertain", False))
+            is_healthy = bool(body.get("is_healthy", False))
+            if not target_name and not is_uncertain and not is_healthy:
+                return jsonify({"error": "Missing target_name", "message": "Pest or disease target_name is required."}), 400
+
+            lang = "hi" if str(body.get("lang") or "en").strip().lower() == "hi" else "en"
+            raw_conf = body.get("confidence")
+            conf_val = None
+            if raw_conf is not None and raw_conf != "":
+                try:
+                    conf_val = float(raw_conf)
+                    if conf_val > 1.0 and conf_val <= 100.0:
+                        conf_val = conf_val / 100.0
+                except (TypeError, ValueError):
+                    return jsonify({"error": "Invalid confidence", "message": "confidence must be numeric."}), 400
+
+            ident_id = body.get("identification_id")
+            if ident_id is not None and ident_id != "":
+                try:
+                    ident_id = int(ident_id)
+                except (TypeError, ValueError):
+                    return jsonify({"error": "Invalid identification_id", "message": "identification_id must be an integer."}), 400
+            else:
+                ident_id = None
+
+            advice_res = generate_treatment_advice_with_gemini(
+                source_type=source_type,
+                target_name=target_name,
+                crop=body.get("crop"),
+                plant_part=body.get("plant_part"),
+                severity=body.get("severity"),
+                symptoms=body.get("symptoms"),
+                analysis_details=body.get("analysis_details"),
+                confidence=conf_val,
+                is_uncertain=is_uncertain,
+                is_healthy=is_healthy,
+                is_insect=body.get("is_insect"),
+                is_plant=body.get("is_plant"),
+                lang=lang,
+            )
+
+            saved_record = None
+            try:
+                saved_record = store.save_treatment_advice(
+                    advice=advice_res,
+                    identification_id=ident_id,
+                    source_type=source_type,
+                    crop=body.get("crop"),
+                    target_name=target_name or ("Healthy Crop" if is_healthy else "Uncertain"),
+                    severity=body.get("severity"),
+                    lang=lang,
+                    is_uncertain=bool(advice_res.get("is_uncertain")),
+                    is_healthy=bool(advice_res.get("is_healthy")),
+                )
+            except StorageError as exc:
+                logger.warning("Could not persist treatment advice: %s", exc)
+
+            return jsonify(
+                {
+                    "success": True,
+                    "advice_id": saved_record["id"] if saved_record else None,
+                    "identification_id": ident_id,
+                    "source_type": source_type,
+                    "target_name": target_name or ("Healthy Crop" if is_healthy else "Uncertain"),
+                    "crop": str(body.get("crop") or "").strip(),
+                    "severity": str(body.get("severity") or "").strip(),
+                    **advice_res,
+                }
+            ), 200
+        except GeminiServiceError as exc:
+            return jsonify({"error": exc.code, "message": str(exc)}), exc.status_code
+        except StorageError as exc:
+            return jsonify({"error": "Storage error", "message": str(exc)}), 500
+        except Exception:
+            logger.exception("Unhandled error in /api/treatment-advice")
+            return jsonify({"error": "Advice generation failed", "message": "Internal server error."}), 500
+
+    @app.route("/api/treatment-advice/<int:advice_id>", methods=["GET", "DELETE"])
+    def api_treatment_advice_item(advice_id: int):
+        try:
+            if request.method == "GET":
+                item = store.get_treatment_advice(advice_id)
+                if not item:
+                    return jsonify({"error": "Not found", "message": "Treatment advice record not found."}), 404
+                return jsonify({"success": True, "advice_record": item}), 200
+            removed = store.delete_treatment_advice(advice_id)
+            if not removed:
+                return jsonify({"error": "Not found", "message": "Treatment advice record not found."}), 404
             return jsonify({"success": True}), 200
         except StorageError as exc:
             return jsonify({"error": "Storage error", "message": str(exc)}), 500
