@@ -634,3 +634,146 @@ def generate_treatment_advice_with_gemini(
         "translations": {"en": en_block, "hi": hi_block},
         "model_type": f"gemini_advisor:{model}",
     }
+
+
+def assess_weather_pest_risk_with_gemini(
+    weather_data: Optional[Dict[str, Any]],
+    crop: str,
+    lang: str = "en",
+    api_key: Optional[str] = None,
+    model_name: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Assess potential crop pest/disease risk from real Open-Meteo weather data using Gemini."""
+    clean_crop = str(crop or "").strip() or "General Crop"
+    if (
+        not isinstance(weather_data, dict)
+        or not isinstance(weather_data.get("current"), dict)
+        or weather_data.get("is_incomplete")
+        or weather_data.get("is_stale")
+    ):
+        reason_en = (
+            "Weather data is stale and cannot be treated as current."
+            if isinstance(weather_data, dict) and weather_data.get("is_stale")
+            else "Weather data is missing or incomplete."
+        )
+        reason_hi = (
+            "मौसम डेटा पुराना (stale) है और वर्तमान स्थिति के रूप में उपयोग नहीं किया जा सकता।"
+            if isinstance(weather_data, dict) and weather_data.get("is_stale")
+            else "मौसम डेटा उपलब्ध नहीं है या अधूरा है।"
+        )
+        en_unc = {
+            "risk_level": "Uncertain",
+            "risk_code": "uncertain",
+            "summary": f"{reason_en} Pest risk cannot be assessed reliably without fresh weather readings.",
+            "potential_risks": ["Uncertain — fresh weather data is required before estimating weather-driven pest or disease risk."],
+            "contributing_weather": [reason_en],
+            "preventive_actions": ["Refresh weather data and perform visual field scouting before taking preventive action."],
+            "monitoring_recommendations": ["Inspect crop leaves and stems directly in the field."],
+            "when_to_consult_expert": "Consult your local Krishi Vigyan Kendra (KVK) or agricultural officer if you observe active crop damage.",
+            "disclaimer": "Weather conditions never confirm an actual pest or disease outbreak. No chemical sprays are recommended from uncertain data.",
+        }
+        hi_unc = {
+            "risk_level": "अनिश्चित",
+            "risk_code": "uncertain",
+            "summary": f"{reason_hi} ताज़ा मौसम डेटा के बिना कीट जोखिम का सटीक आकलन संभव नहीं है।",
+            "potential_risks": ["अनिश्चित — मौसम आधारित कीट या रोग जोखिम जानने के लिए ताज़ा मौसम डेटा आवश्यक है।"],
+            "contributing_weather": [reason_hi],
+            "preventive_actions": ["ताज़ा मौसम डेटा रिफ्रेश करें और खेत में प्रत्यक्ष निरीक्षण करें।"],
+            "monitoring_recommendations": ["खेत में फसल की पत्तियों और तने की सीधे जांच करें।"],
+            "when_to_consult_expert": "यदि फसल में वास्तविक नुकसान दिखे तो स्थानीय कृषि विज्ञान केंद्र (KVK) या कृषि अधिकारी से संपर्क करें।",
+            "disclaimer": "मौसम की स्थिति किसी वास्तविक कीट या रोग प्रकोप की पुष्टि नहीं करती। अनिश्चित डेटा पर रासायनिक छिड़काव की सलाह नहीं दी जाती।",
+        }
+        active = hi_unc if lang == "hi" else en_unc
+        return {
+            "advisory_status": "weather_risk_uncertain",
+            **active,
+            "translations": {"en": en_unc, "hi": hi_unc},
+            "model_type": "safety_guard_weather_uncertain",
+        }
+
+    cur = weather_data["current"]
+    forecast_lines = []
+    for day in (weather_data.get("forecast") or [])[:5]:
+        forecast_lines.append(
+            f"- {day.get('date')}: {day.get('condition_en')}, "
+            f"min {day.get('temp_min_c')}°C / max {day.get('temp_max_c')}°C, "
+            f"rain {day.get('precipitation_mm')} mm ({day.get('precipitation_probability_pct')}% prob), "
+            f"wind {day.get('wind_max_kmh')} km/h"
+        )
+
+    prompt = (
+        "You are an agricultural Integrated Pest Management (IPM) meteorologist advising farmers.\n"
+        f"Selected Crop: {clean_crop}\n"
+        f"Location: {weather_data.get('location_name', 'Unknown')}\n"
+        f"Observed Time: {weather_data.get('observed_time', 'Unknown')}\n"
+        f"Current Weather: {cur.get('condition_en')}, Temp {cur.get('temperature_c')}°C, "
+        f"Humidity {cur.get('humidity_pct')}%, Rainfall {cur.get('rainfall_mm')} mm, "
+        f"Precip Prob {cur.get('precipitation_probability_pct')}%, Wind {cur.get('wind_speed_kmh')} km/h\n"
+        "Upcoming Forecast:\n"
+        + ("\n".join(forecast_lines) if forecast_lines else "- No multi-day forecast")
+        + "\n\nSTRICT AGRICULTURAL SAFETY RULES:\n"
+        "1. Weather indicates POTENTIAL pest/disease favorability ONLY. NEVER claim an actual outbreak is confirmed.\n"
+        "2. Assess risk_code strictly as one of: low, moderate, high, uncertain.\n"
+        "3. Prioritize Integrated Pest Management (IPM) and non-chemical preventive measures (drainage, spacing, traps, scouting).\n"
+        "4. NEVER invent pesticide/fungicide brand names, chemical dosages, concentrations, or spray intervals.\n"
+        "5. Do NOT guarantee pest outbreaks or recommend unnecessary chemical spraying.\n"
+        "Return ONLY a single valid JSON object with BOTH English ('en') and Hindi ('hi') translations:\n"
+        '{"risk_code": "low|moderate|high|uncertain", '
+        '"en": {"summary": "...", "potential_risks": ["...", "..."], "contributing_weather": ["...", "..."], '
+        '"preventive_actions": ["...", "..."], "monitoring_recommendations": ["...", "..."], '
+        '"when_to_consult_expert": "...", "disclaimer": "..."}, '
+        '"hi": {"summary": "...", "potential_risks": ["...", "..."], "contributing_weather": ["...", "..."], '
+        '"preventive_actions": ["...", "..."], "monitoring_recommendations": ["...", "..."], '
+        '"when_to_consult_expert": "...", "disclaimer": "..."}}'
+    )
+
+    parsed, model = _post_gemini_json(
+        parts=[{"text": prompt}],
+        api_key=api_key,
+        model_name=model_name,
+        max_output_tokens=1400,
+    )
+
+    raw_code = str(parsed.get("risk_code") or "uncertain").strip().lower()
+    risk_code = raw_code if raw_code in {"low", "moderate", "high", "uncertain"} else "uncertain"
+    risk_en_map = {"low": "Low", "moderate": "Moderate", "high": "High", "uncertain": "Uncertain"}
+    risk_hi_map = {"low": "कम", "moderate": "मध्यम", "high": "उच्च", "uncertain": "अनिश्चित"}
+
+    def _build_risk_lang(block: Any, fallback_block: Dict[str, Any], lang_key: str) -> Dict[str, Any]:
+        src = block if isinstance(block, dict) else {}
+        is_hi = lang_key == "hi"
+        r_label = risk_hi_map[risk_code] if is_hi else risk_en_map[risk_code]
+        def_sum = (
+            f"{clean_crop} के लिए वर्तमान और आगामी मौसम के आधार पर संभावित कीट/रोग जोखिम: {r_label}।"
+            if is_hi
+            else f"Weather-based potential pest/disease risk for {clean_crop}: {r_label}."
+        )
+        def_risks = ["मौसम के अनुकूल होने पर संभावित कीट/फफूंद गतिविधि पर नजर रखें।"] if is_hi else ["Monitor for weather-favored pests or foliar diseases; weather alone does not confirm an outbreak."]
+        def_wx = [f"तापमान {cur.get('temperature_c')}°C, नमी {cur.get('humidity_pct')}%"] if is_hi else [f"Temperature {cur.get('temperature_c')}°C, Humidity {cur.get('humidity_pct')}%"]
+        def_prev = ["खेत में जल निकासी, उचित हवा का प्रवाह और स्वच्छता बनाए रखें।"] if is_hi else ["Maintain good field drainage, airflow, and weed-free borders."]
+        def_mon = ["अगले 3-5 दिनों तक पत्तियों के निचले हिस्से की नियमित जांच करें।"] if is_hi else ["Scout leaf undersides and new shoots every 2-3 days over the forecast period."]
+        def_exp = "वास्तविक क्षति दिखने पर स्थानीय कृषि विज्ञान केंद्र (KVK) या कृषि अधिकारी से परामर्श करें।" if is_hi else "Consult your local agricultural extension officer or Krishi Vigyan Kendra (KVK) if actual symptoms appear."
+        def_disc = "मौसम आधारित जोखिम केवल प्रारंभिक चेतावनी है, प्रकोप की पुष्टि नहीं। बिना लक्षणों के अनावश्यक रासायनिक छिड़काव न करें।" if is_hi else "Weather-based risk indicates potential favorability, not a confirmed outbreak. Avoid unnecessary chemical spraying without field confirmation."
+
+        return {
+            "risk_level": r_label,
+            "risk_code": risk_code,
+            "summary": str(src.get("summary") or fallback_block.get("summary") or def_sum),
+            "potential_risks": _normalize_advice_list(src.get("potential_risks"), fallback_block.get("potential_risks") or def_risks),
+            "contributing_weather": _normalize_advice_list(src.get("contributing_weather"), fallback_block.get("contributing_weather") or def_wx),
+            "preventive_actions": _normalize_advice_list(src.get("preventive_actions"), fallback_block.get("preventive_actions") or def_prev),
+            "monitoring_recommendations": _normalize_advice_list(src.get("monitoring_recommendations"), fallback_block.get("monitoring_recommendations") or def_mon),
+            "when_to_consult_expert": str(src.get("when_to_consult_expert") or fallback_block.get("when_to_consult_expert") or def_exp),
+            "disclaimer": str(src.get("disclaimer") or fallback_block.get("disclaimer") or def_disc),
+        }
+
+    en_block = _build_risk_lang(parsed.get("en"), parsed, "en")
+    hi_block = _build_risk_lang(parsed.get("hi"), en_block, "hi")
+    active = hi_block if lang == "hi" else en_block
+
+    return {
+        "advisory_status": "weather_risk_ready",
+        **active,
+        "translations": {"en": en_block, "hi": hi_block},
+        "model_type": f"gemini_weather_risk:{model}",
+    }
