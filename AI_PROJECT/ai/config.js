@@ -38,6 +38,7 @@
         PREFERENCES_URL: `${API_BASE_URL}/api/preferences`,
         IDENTIFICATIONS_URL: `${API_BASE_URL}/api/identifications`,
         IDENTIFICATIONS_SYNC_URL: `${API_BASE_URL}/api/identifications/sync`,
+        TREATMENT_ADVICE_URL: `${API_BASE_URL}/api/treatment-advice`,
         DATA_EXPORT_URL: `${API_BASE_URL}/api/data/export`,
         DATA_IMPORT_URL: `${API_BASE_URL}/api/data/import`,
         DATA_BACKUP_URL: `${API_BASE_URL}/api/data/backup`,
