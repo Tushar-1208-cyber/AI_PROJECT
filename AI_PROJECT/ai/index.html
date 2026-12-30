@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title data-en="AgriPest - AI-Powered Pest Detection for Farmers" data-hi="AgriPest - किसानों के लिए AI-संचालित कीट पहचान">AgriPest - AI-Powered Pest Detection for Farmers</title>
-    <link rel="stylesheet" href="styles.css?v=14">
+    <link rel="stylesheet" href="styles.css?v=15">
 </head>
 <body>
     <header class="header">
@@ -30,6 +30,7 @@
                     <li><a href="#disease" data-en="Disease Check" data-hi="रोग जांच">Disease Check</a></li>
                     <li><a href="#advisor" data-en="Treatment" data-hi="उपचार सलाह">Treatment</a></li>
                     <li><a href="#weather" data-en="Weather Risk" data-hi="मौसम जोखिम">Weather Risk</a></li>
+                    <li><a href="#assistant" data-en="Voice AI" data-hi="वॉइस AI">Voice AI</a></li>
                     <li><a href="#gallery" data-en="Gallery" data-hi="गैलरी">Gallery</a></li>
                     <li><a href="#about" data-en="About" data-hi="के बारे में">About</a></li>
                     <li class="mobile-only-cta"><button type="button" class="btn-primary start-btn" data-en="Start Identifying →" data-hi="पहचान शुरू करें →">Start Identifying →</button></li>
@@ -697,6 +698,45 @@
             </div>
         </section>
 
+        <!-- Voice-Based AI Assistant Section -->
+        <section id="assistant" class="assistant-section">
+            <div class="container">
+                <div class="history-header">
+                    <div>
+                        <h2 class="section-title" data-en="Voice-Based AI Assistant" data-hi="वॉइस आधारित AI कृषि सहायक">Voice-Based AI Assistant</h2>
+                        <p class="section-subtitle" data-en="Ask farming questions by voice or text in English or Hindi about pests, crop diseases, IPM prevention, or weather risks." data-hi="कीट, फसल रोग, सुरक्षित रोकथाम (IPM) या मौसम जोखिम के बारे में अंग्रेज़ी या हिंदी में बोलकर या लिखकर पूछें।">Ask farming questions by voice or text in English or Hindi about pests, crop diseases, IPM prevention, or weather risks.</p>
+                    </div>
+                    <div class="advisor-toolbar">
+                        <span class="status-badge beneficial" id="assistantStatusBadge" data-en="Ready" data-hi="तैयार">Ready</span>
+                        <button type="button" class="btn-secondary" id="clearAssistantBtn" data-en="Clear Chat" data-hi="चैट साफ़ करें">Clear Chat</button>
+                    </div>
+                </div>
+
+                <div class="assistant-controls-card">
+                    <div class="assistant-input-row">
+                        <button type="button" class="btn-secondary assistant-mic-btn" id="assistantMicBtn" aria-label="Start voice input" data-en="🎤 Speak" data-hi="🎤 बोलें">🎤 Speak</button>
+                        <textarea id="assistantInput" class="assistant-textarea" rows="2" placeholder="Ask a question (or click Speak to dictate and edit before sending)..." aria-label="Ask agricultural question"></textarea>
+                        <button type="button" class="btn-primary" id="assistantSendBtn" data-en="Send" data-hi="भेजें">Send</button>
+                    </div>
+                    <div class="assistant-voice-bar">
+                        <span class="assistant-voice-label" data-en="Voice Reply:" data-hi="आवाज़ में उत्तर:">Voice Reply:</span>
+                        <button type="button" class="btn-secondary" id="assistantPlayBtn" disabled data-en="▶ Play" data-hi="▶ सुनें">▶ Play</button>
+                        <button type="button" class="btn-secondary" id="assistantPauseBtn" disabled data-en="⏸ Pause" data-hi="⏸ रोकें">⏸ Pause</button>
+                        <button type="button" class="btn-secondary" id="assistantStopBtn" disabled data-en="⏹ Stop" data-hi="⏹ बंद करें">⏹ Stop</button>
+                        <span id="assistantTtsStatus" class="assistant-tts-status"></span>
+                    </div>
+                </div>
+
+                <div class="inline-error-banner" id="assistantErrorBanner" role="alert" style="display: none;">
+                    <span id="assistantErrorText"></span>
+                    <button type="button" class="btn-secondary retry-btn" id="assistantRetryBtn" data-en="Retry" data-hi="पुनः प्रयास करें">Retry</button>
+                </div>
+
+                <p id="assistantChatEmpty" class="history-empty" data-en="No assistant conversation yet. Ask a question by voice or text above." data-hi="अभी तक कोई बातचीत नहीं हुई है। ऊपर बोलकर या लिखकर प्रश्न पूछें।">No assistant conversation yet. Ask a question by voice or text above.</p>
+                <div id="assistantChatList" class="assistant-chat-list"></div>
+            </div>
+        </section>
+
         <!-- Prediction History Section -->
         <section id="history" class="history-section">
             <div class="container">
@@ -752,7 +792,7 @@
         </div>
     </footer>
 
-    <script src="config.js?v=14"></script>
-    <script src="script.js?v=14"></script>
+    <script src="config.js?v=15"></script>
+    <script src="script.js?v=15"></script>
 </body>
 </html>
