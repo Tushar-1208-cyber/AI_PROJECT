@@ -58,7 +58,9 @@ function createMockDOM() {
                     sel === '.history-view-btn' ||
                     sel === '.history-del-btn' ||
                     sel === '.saved-advice-view-btn' ||
-                    sel === '.saved-advice-del-btn'
+                    sel === '.saved-advice-del-btn' ||
+                    sel === '.saved-weather-view-btn' ||
+                    sel === '.saved-weather-del-btn'
                 ) {
                     return { addEventListener() {} };
                 }
@@ -95,7 +97,17 @@ function createMockDOM() {
         'advisorStatusBadge', 'advisorSummary', 'advisorImmediateList',
         'advisorTreatmentList', 'advisorNaturalList', 'advisorPreventionList',
         'advisorMonitoringList', 'advisorSafetyList', 'advisorExpertText',
-        'advisorDisclaimer', 'savedAdviceList', 'savedAdviceEmpty'
+        'advisorDisclaimer', 'savedAdviceList', 'savedAdviceEmpty',
+        'weatherLocationInput', 'weatherCropSelect', 'checkWeatherRiskBtn',
+        'refreshWeatherBtn', 'useLocationBtn', 'weatherLoading',
+        'weatherErrorBanner', 'weatherErrorText', 'weatherRetryBtn',
+        'weatherDashboardCard', 'weatherLocationTitle', 'weatherTimestamp',
+        'weatherRiskBadge', 'weatherConditionText', 'weatherTempVal',
+        'weatherHumidityVal', 'weatherRainVal', 'weatherWindVal',
+        'weatherPeriodText', 'weatherForecastList', 'weatherRiskSummary',
+        'weatherPotentialRisksList', 'weatherContributingList',
+        'weatherPreventiveList', 'weatherMonitoringList',
+        'weatherExpertText', 'weatherDisclaimer', 'savedWeatherList', 'savedWeatherEmpty'
     ];
     ids.forEach((id) => makeEl(id));
 
@@ -805,4 +817,136 @@ test('AI Treatment & Prevention Advisor: insect/disease context, EN/HI render, a
     app.resetAdvisorState();
     assert.equal(elements.get('advisorResultsCard').style.display, 'none');
     assert.equal(elements.get('advisorEmptyState').style.display, 'block');
+});
+
+test('Weather-Based Pest Risk Alerts: manual location, denied geolocation, EN/HI, and saved alerts', async () => {
+    let postedWeatherBody = null;
+    const weatherPayload = {
+        success: true,
+        alert_id: 77,
+        deduplicated: false,
+        crop: 'Tomato',
+        gemini_available: true,
+        weather: {
+            provider: 'Open-Meteo',
+            license: 'CC BY 4.0',
+            location_name: 'Pune, Maharashtra, India',
+            timezone: 'Asia/Kolkata',
+            observed_time: '2026-12-30T16:00',
+            forecast_period: '2026-12-30 to 2027-01-03',
+            current: {
+                temperature_c: 26,
+                humidity_pct: 78,
+                rainfall_mm: 2.1,
+                precipitation_probability_pct: 60,
+                wind_speed_kmh: 10,
+                condition_en: 'Slight rain',
+                condition_hi: 'हल्की बारिश'
+            },
+            forecast: [
+                { date: '2026-12-30', condition_en: 'Slight rain', condition_hi: 'हल्की बारिश', temp_min_c: 20, temp_max_c: 28, precipitation_mm: 2.1, precipitation_probability_pct: 60 },
+                { date: '2026-12-31', condition_en: 'Partly cloudy', condition_hi: 'आंशिक बादल', temp_min_c: 19, temp_max_c: 27, precipitation_mm: 0, precipitation_probability_pct: 10 }
+            ]
+        },
+        assessment: {
+            risk_level: 'Moderate',
+            risk_code: 'moderate',
+            summary: 'Moderate weather-based fungal risk for Tomato.',
+            potential_risks: ['Early blight favorability'],
+            contributing_weather: ['78% humidity'],
+            preventive_actions: ['Improve airflow.'],
+            monitoring_recommendations: ['Inspect lower leaves.'],
+            when_to_consult_expert: 'Contact KVK if lesions appear.',
+            disclaimer: 'Potential risk only, not a confirmed outbreak.',
+            translations: {
+                en: {
+                    risk_level: 'Moderate',
+                    risk_code: 'moderate',
+                    summary: 'Moderate weather-based fungal risk for Tomato.',
+                    potential_risks: ['Early blight favorability'],
+                    contributing_weather: ['78% humidity'],
+                    preventive_actions: ['Improve airflow.'],
+                    monitoring_recommendations: ['Inspect lower leaves.'],
+                    when_to_consult_expert: 'Contact KVK if lesions appear.',
+                    disclaimer: 'Potential risk only, not a confirmed outbreak.'
+                },
+                hi: {
+                    risk_level: 'मध्यम',
+                    risk_code: 'moderate',
+                    summary: 'टमाटर के लिए मध्यम मौसम-आधारित फफूंद जोखिम।',
+                    potential_risks: ['अगेती झुलसा अनुकूल स्थिति'],
+                    contributing_weather: ['78% नमी'],
+                    preventive_actions: ['हवा का प्रवाह बढ़ाएं।'],
+                    monitoring_recommendations: ['निचली पत्तियों की जांच करें।'],
+                    when_to_consult_expert: 'धब्बे दिखने पर KVK से संपर्क करें।',
+                    disclaimer: 'यह केवल संभावित जोखिम है।'
+                }
+            }
+        }
+    };
+
+    const { app, elements } = loadAppWithMocks(async (url, opts = {}) => {
+        if (url.endsWith('/api/weather-risk') && opts.method === 'POST') {
+            postedWeatherBody = JSON.parse(opts.body);
+            return { ok: true, status: 200, json: async () => weatherPayload };
+        }
+        if (url.endsWith('/api/weather-risk')) {
+            return {
+                ok: true,
+                json: async () => ({
+                    success: true,
+                    alerts: [
+                        {
+                            id: 77,
+                            location_name: 'Pune, Maharashtra, India',
+                            crop: 'Tomato',
+                            risk_level: 'Moderate',
+                            risk_code: 'moderate',
+                            weather_timestamp: '2026-12-30T16:00',
+                            timestamp: 1700000000000,
+                            weather: weatherPayload.weather,
+                            assessment: weatherPayload.assessment
+                        }
+                    ]
+                })
+            };
+        }
+        return { ok: true, json: async () => ({ success: true }) };
+    });
+
+    // Missing location shows inline error
+    await app.checkWeatherRisk();
+    assert.equal(elements.get('weatherErrorBanner').style.display, 'flex');
+
+    // Denied browser geolocation handled gracefully
+    Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: {
+            geolocation: {
+                getCurrentPosition: (_ok, err) => err(new Error('Permission denied'))
+            }
+        }
+    });
+    app.requestBrowserGeolocation();
+    assert.equal(elements.get('weatherErrorBanner').style.display, 'flex');
+    assert.ok(elements.get('weatherErrorText').textContent.includes('Location permission denied'));
+
+    // Manual location + crop selection -> renders weather & risk
+    elements.get('weatherLocationInput').value = 'Pune';
+    elements.get('weatherCropSelect').value = 'Tomato';
+    await app.checkWeatherRisk();
+    assert.equal(postedWeatherBody.location, 'Pune');
+    assert.equal(postedWeatherBody.crop, 'Tomato');
+    assert.equal(elements.get('weatherDashboardCard').style.display, 'block');
+    assert.equal(elements.get('weatherRiskBadge').textContent, 'Moderate');
+    assert.equal(elements.get('weatherForecastList').children.length, 2);
+
+    // Hindi switching preserves crop and translates weather risk card
+    app.switchLanguage('hi', false, false);
+    assert.equal(elements.get('weatherCropSelect').value, 'Tomato');
+    assert.equal(elements.get('weatherRiskBadge').textContent, 'मध्यम');
+    assert.equal(elements.get('weatherRiskSummary').textContent, 'टमाटर के लिए मध्यम मौसम-आधारित फफूंद जोखिम।');
+
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(elements.get('savedWeatherList').children.length, 1);
 });
