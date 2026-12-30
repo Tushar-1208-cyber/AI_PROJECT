@@ -822,3 +822,143 @@ def test_analyze_disease_validation_and_gemini_failures(tmp_path):
         res_503 = client.post("/analyze-disease", json={"image": _make_base64_image()})
         assert res_503.status_code == 503
         assert res_503.get_json()["error"] == "GEMINI_TEMPORARY_UNAVAILABLE"
+
+
+def test_treatment_advice_insect_disease_healthy_and_uncertain(tmp_path):
+    app = create_app({"TESTING": True, "SKIP_MODEL_LOAD": True, "DATA_DIR": str(tmp_path)})
+    client = app.test_client()
+
+    mock_gemini_json = {
+        "en": {
+            "summary": "IPM guidance for Aphids on Tomato.",
+            "immediate_actions": ["Inspect leaf undersides for aphid colonies."],
+            "treatment_recommendations": ["Start with mechanical water spray; consult KVK for approved options."],
+            "natural_methods": ["Conserve natural predators such as ladybugs and lacewings."],
+            "prevention_methods": ["Avoid excessive nitrogen fertilizer."],
+            "monitoring_instructions": ["Scout 10 plants twice weekly."],
+            "safety_precautions": ["Follow official product labels if any approved input is used."],
+            "when_to_consult_expert": "Contact local KVK if leaves curl severely.",
+            "disclaimer": "Preliminary IPM guidance; confirm locally.",
+        },
+        "hi": {
+            "summary": "टमाटर पर माहू के लिए IPM सलाह।",
+            "immediate_actions": ["पत्तियों के निचले हिस्से की जांच करें।"],
+            "treatment_recommendations": ["पहले पानी की तेज धार से धोएं; आवश्यक हो तो KVK से पूछें।"],
+            "natural_methods": ["लेडीबग जैसे मित्र कीटों को बचाएं।"],
+            "prevention_methods": ["अत्यधिक नाइट्रोजन खाद से बचें।"],
+            "monitoring_instructions": ["सप्ताह में दो बार 10 पौधों की जांच करें।"],
+            "safety_precautions": ["आधिकारिक लेबल निर्देशों का पालन करें।"],
+            "when_to_consult_expert": "पत्तियां ज्यादा मुड़ने पर KVK से संपर्क करें।",
+            "disclaimer": "यह प्रारंभिक IPM सलाह है।",
+        },
+    }
+
+    # 1. Insect-based advice + DB persistence + GET/DELETE
+    with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), patch(
+        "gemini_service._post_gemini_json", return_value=(mock_gemini_json, "gemini-3.5-flash-lite")
+    ):
+        res = client.post(
+            "/api/treatment-advice",
+            json={
+                "source_type": "insect",
+                "identification_id": 7,
+                "target_name": "Aphid",
+                "crop": "Tomato",
+                "severity": "Yes - Harmful",
+                "confidence": 0.92,
+                "lang": "en",
+            },
+        )
+        assert res.status_code == 200
+        body = res.get_json()
+        assert body["success"] is True
+        assert body["advisory_status"] == "ipm_advice_ready"
+        assert body["advice_id"] is not None
+        assert body["identification_id"] == 7
+        assert body["translations"]["hi"]["summary"].startswith("टमाटर")
+        advice_id = body["advice_id"]
+
+    # 2. Crop disease-based advice
+    with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), patch(
+        "gemini_service._post_gemini_json", return_value=(mock_gemini_json, "gemini-3.5-flash-lite")
+    ):
+        res_dis = client.post(
+            "/api/treatment-advice",
+            json={
+                "source_type": "crop_disease",
+                "target_name": "Early Blight",
+                "crop": "Potato",
+                "severity": "Moderate",
+                "symptoms": "Concentric brown spots",
+                "lang": "hi",
+            },
+        )
+        assert res_dis.status_code == 200
+        assert res_dis.get_json()["source_type"] == "crop_disease"
+
+    # Verify list, single GET, and DELETE persistence
+    list_res = client.get("/api/treatment-advice")
+    assert list_res.status_code == 200
+    assert len(list_res.get_json()["advice_list"]) == 2
+    assert client.get(f"/api/treatment-advice/{advice_id}").status_code == 200
+    assert client.delete(f"/api/treatment-advice/{advice_id}").status_code == 200
+    assert client.get(f"/api/treatment-advice/{advice_id}").status_code == 404
+
+    # 3. Uncertain identification -> deterministic confirm-first safety guard (never calls Gemini)
+    with patch("gemini_service._post_gemini_json") as mock_gem:
+        res_unc = client.post(
+            "/api/treatment-advice",
+            json={"source_type": "insect", "target_name": "Unknown", "is_uncertain": True, "lang": "hi"},
+        )
+        assert res_unc.status_code == 200
+        unc_body = res_unc.get_json()
+        assert unc_body["advisory_status"] == "uncertain_confirm_first"
+        assert unc_body["is_uncertain"] is True
+        assert "पुष्टि" in unc_body["summary"]
+        mock_gem.assert_not_called()
+
+    # 4. Healthy crop -> deterministic no-treatment guard (never calls Gemini)
+    with patch("gemini_service._post_gemini_json") as mock_gem:
+        res_healthy = client.post(
+            "/api/treatment-advice",
+            json={"source_type": "crop_disease", "target_name": "Healthy Crop", "is_healthy": True, "lang": "en"},
+        )
+        assert res_healthy.status_code == 200
+        h_body = res_healthy.get_json()
+        assert h_body["advisory_status"] == "healthy_no_treatment"
+        assert h_body["is_healthy"] is True
+        assert "No curative treatment" in h_body["treatment_recommendations"][0]
+        mock_gem.assert_not_called()
+
+
+def test_treatment_advice_validation_and_gemini_failures(tmp_path):
+    from gemini_service import GeminiServiceError
+
+    app = create_app({"TESTING": True, "SKIP_MODEL_LOAD": True, "DATA_DIR": str(tmp_path)})
+    client = app.test_client()
+
+    assert client.post("/api/treatment-advice", json={}).status_code == 400
+    assert client.post("/api/treatment-advice", json={"source_type": "invalid", "target_name": "Aphid"}).status_code == 400
+    assert client.post("/api/treatment-advice", json={"source_type": "insect", "target_name": "Aphid", "confidence": "bad"}).status_code == 400
+
+    with patch.dict(os.environ, {}, clear=True):
+        os.environ.pop("GEMINI_API_KEY", None)
+        res_no_key = client.post("/api/treatment-advice", json={"source_type": "insect", "target_name": "Aphid"})
+        assert res_no_key.status_code == 503
+        assert res_no_key.get_json()["error"] == "GEMINI_NOT_CONFIGURED"
+
+    with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), patch(
+        "gemini_service._post_gemini_json",
+        side_effect=GeminiServiceError("Gemini API request timed out.", status_code=504, code="GEMINI_TIMEOUT"),
+    ):
+        res_timeout = client.post("/api/treatment-advice", json={"source_type": "insect", "target_name": "Aphid"})
+        assert res_timeout.status_code == 504
+        assert res_timeout.get_json()["error"] == "GEMINI_TIMEOUT"
+
+    with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), patch(
+        "gemini_service._post_gemini_json",
+        side_effect=GeminiServiceError("Service unavailable", status_code=503, code="GEMINI_TEMPORARY_UNAVAILABLE"),
+    ):
+        res_503 = client.post("/api/treatment-advice", json={"source_type": "crop_disease", "target_name": "Early Blight"})
+        assert res_503.status_code == 503
+        assert res_503.get_json()["error"] == "GEMINI_TEMPORARY_UNAVAILABLE"
