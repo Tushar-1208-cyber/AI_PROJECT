@@ -73,7 +73,16 @@ function createMockDOM() {
         'inlineErrorBanner', 'inlineErrorText', 'retryBtn', 'analyzeBtn', 'removeBtn',
         'cropSelect', 'plantPartSelect', 'historyList', 'historyEmpty', 'clearHistoryBtn',
         'cameraBtn', 'uploadPhotoBtn', 'systemStatusBanner',
-        'mobileMenuBtn', 'mobileNav', 'mobileNavBackdrop'
+        'mobileMenuBtn', 'mobileNav', 'mobileNavBackdrop',
+        'diseaseCropSelect', 'diseasePartSelect', 'diseaseImageInput',
+        'diseaseUploadButtons', 'diseasePreviewArea', 'diseasePreviewImage',
+        'diseaseAnalyzeBtn', 'diseaseRetryBtn', 'diseaseRemoveBtn',
+        'diseaseErrorBanner', 'diseaseErrorText', 'diseaseResults',
+        'diseaseResultImage', 'diseaseName', 'diseaseScientific',
+        'diseaseSeverityBadge', 'diseaseCropName', 'diseaseCategory',
+        'diseaseHealthyStatus', 'diseaseSeverity', 'diseaseSymptoms',
+        'diseaseCauses', 'diseaseConfidenceNote', 'diseaseNextSteps',
+        'diseaseCameraBtn', 'diseaseUploadPhotoBtn'
     ];
     ids.forEach((id) => makeEl(id));
 
@@ -573,4 +582,112 @@ test('Phase 5.1: Hindi top-3 labels, immediate cached history translation, unver
     assert.equal(elements.get('insectName').textContent, 'इल्ली (Armyworm / Cereal Leaf Caterpillar)');
     app.renderPredictionResult({ name: 'Exotic Scarab XYZ', harmful: 'Variable' }, 'data:image/png;base64,ZmFrZQ==');
     assert.equal(elements.get('insectName').textContent, 'Exotic Scarab XYZ');
+});
+
+test('Crop Disease Detection: upload, /analyze-disease request, bilingual EN/HI render, and history routing', async () => {
+    let postedUrl = '';
+    let postedBody = null;
+    const diseasePayload = {
+        success: true,
+        analysis_type: 'crop_disease',
+        is_plant: true,
+        is_healthy: false,
+        is_uncertain: false,
+        crop_name: 'Tomato',
+        disease_name: 'Early Blight',
+        scientific: 'Alternaria solani',
+        disease_category: 'Fungal',
+        symptoms: 'Dark concentric spots on leaves.',
+        causes: 'Alternaria solani fungus.',
+        severity: 'Moderate',
+        severity_code: 'moderate',
+        confidence_note: 'High visual match.',
+        next_steps: 'Remove affected leaves and consult an agronomist.',
+        translations: {
+            en: {
+                crop_name: 'Tomato',
+                disease_name: 'Early Blight',
+                scientific: 'Alternaria solani',
+                disease_category: 'Fungal',
+                symptoms: 'Dark concentric spots on leaves.',
+                causes: 'Alternaria solani fungus.',
+                severity: 'Moderate',
+                severity_code: 'moderate',
+                confidence_note: 'High visual match.',
+                next_steps: 'Remove affected leaves and consult an agronomist.',
+                is_plant: true,
+                is_healthy: false,
+                is_uncertain: false
+            },
+            hi: {
+                crop_name: 'टमाटर',
+                disease_name: 'अगेती झुलसा (Early Blight)',
+                scientific: 'Alternaria solani',
+                disease_category: 'फफूंद जनित',
+                symptoms: 'पत्तियों पर गहरे संकेंद्रित धब्बे।',
+                causes: 'Alternaria solani फफूंद।',
+                severity: 'मध्यम',
+                severity_code: 'moderate',
+                confidence_note: 'लक्षणों से मजबूत मिलान।',
+                next_steps: 'संक्रमित पत्तियां हटाएं और कृषि विशेषज्ञ से सलाह लें।',
+                is_plant: true,
+                is_healthy: false,
+                is_uncertain: false
+            }
+        }
+    };
+
+    const { app, elements } = loadAppWithMocks(async (url, opts = {}) => {
+        if (url.endsWith('/analyze-disease')) {
+            postedUrl = url;
+            postedBody = JSON.parse(opts.body);
+            return { ok: true, status: 200, json: async () => diseasePayload };
+        }
+        if (url.endsWith('/api/identifications')) {
+            return {
+                ok: true,
+                json: async () => ({
+                    identifications: [
+                        { id: 42, timestamp: 1700000000000, result: diseasePayload }
+                    ]
+                })
+            };
+        }
+        return { ok: true, json: async () => ({ success: true }) };
+    });
+
+    elements.get('diseaseCropSelect').value = 'Tomato';
+    elements.get('diseasePartSelect').value = 'Leaf';
+
+    const fakeFile = { type: 'image/png', size: 2048, name: 'leaf.png' };
+    app.handleDiseaseFileSelect(fakeFile);
+    assert.equal(elements.get('diseasePreviewArea').style.display, 'block');
+    assert.equal(elements.get('diseaseUploadButtons').style.display, 'none');
+
+    await app.analyzeCropDisease();
+    assert.ok(postedUrl.endsWith('/analyze-disease'));
+    assert.equal(postedBody.crop, 'Tomato');
+    assert.equal(postedBody.plant_part, 'Leaf');
+    assert.equal(elements.get('diseaseResults').style.display, 'block');
+    assert.equal(elements.get('diseaseName').textContent, 'Early Blight');
+    assert.equal(elements.get('diseaseSeverityBadge').className, 'status-badge moderate');
+    assert.equal(elements.get('diseaseCropName').textContent, 'Tomato');
+
+    // Switch to Hindi: disease result translates and crop/part dropdowns preserve selection
+    app.switchLanguage('hi', false, false);
+    assert.equal(elements.get('diseaseCropSelect').value, 'Tomato');
+    assert.equal(elements.get('diseasePartSelect').value, 'Leaf');
+    assert.equal(elements.get('diseaseName').textContent, 'अगेती झुलसा (Early Blight)');
+    assert.equal(elements.get('diseaseCropName').textContent, 'टमाटर');
+    assert.equal(elements.get('diseaseSeverityBadge').textContent, 'मध्यम');
+    assert.equal(elements.get('diseaseAnalyzeBtn').textContent, 'फसल रोग का विश्लेषण करें');
+
+    // History card displays disease pill and resets cleanly
+    await new Promise((r) => setTimeout(r, 60));
+    const histChildren = elements.get('historyList').children;
+    assert.equal(histChildren.length, 1);
+    assert.ok(histChildren[0].innerHTML.includes('history-type-pill disease'));
+    app.resetDiseaseSelectionState();
+    assert.equal(elements.get('diseaseResults').style.display, 'none');
+    assert.equal(elements.get('diseasePreviewArea').style.display, 'none');
 });
