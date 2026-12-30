@@ -1111,3 +1111,89 @@ def test_weather_risk_errors_missing_location_timeout_invalid_and_gemini_unavail
         assert b["gemini_available"] is False
         assert b["gemini_error"] == "GEMINI_NOT_CONFIGURED"
         assert b["assessment"]["risk_code"] == "uncertain"
+
+
+def test_voice_assistant_english_hindi_persistence_and_clear(tmp_path):
+    app = create_app({"TESTING": True, "SKIP_MODEL_LOAD": True, "DATA_DIR": str(tmp_path)})
+    client = app.test_client()
+
+    mock_reply = {
+        "is_uncertain": False,
+        "en": {
+            "answer": "Inspect tomato leaf undersides and encourage ladybugs before considering any locally approved spray.",
+            "follow_up_tips": ["Check neighboring plants for aphids."],
+        },
+        "hi": {
+            "answer": "टमाटर की पत्तियों के निचले हिस्से की जांच करें और लेडीबग जैसे मित्र कीटों को सुरक्षित रखें।",
+            "follow_up_tips": ["आसपास के पौधों में माहू की जांच करें।"],
+        },
+    }
+
+    with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), patch(
+        "gemini_service._post_gemini_json", return_value=(mock_reply, "gemini-3.5-flash-lite")
+    ):
+        res_en = client.post(
+            "/api/assistant",
+            json={
+                "question": "How do I manage aphids on tomato?",
+                "lang": "en",
+                "context": {"crop": "Tomato", "last_insect": "Aphid"},
+            },
+        )
+        assert res_en.status_code == 200
+        b_en = res_en.get_json()
+        assert b_en["success"] is True
+        assert "ladybugs" in b_en["answer"]
+        assert b_en["message_id"] is not None
+        msg_id = b_en["message_id"]
+
+        res_hi = client.post(
+            "/api/assistant",
+            json={"question": "टमाटर में माहू कैसे रोकें?", "lang": "hi"},
+        )
+        assert res_hi.status_code == 200
+        assert "टमाटर" in res_hi.get_json()["answer"]
+
+    list_res = client.get("/api/assistant")
+    assert list_res.status_code == 200
+    assert len(list_res.get_json()["messages"]) == 2
+
+    assert client.delete(f"/api/assistant/{msg_id}").status_code == 200
+    assert len(client.get("/api/assistant").get_json()["messages"]) == 1
+
+    clear_res = client.delete("/api/assistant")
+    assert clear_res.status_code == 200
+    assert len(client.get("/api/assistant").get_json()["messages"]) == 0
+
+
+def test_voice_assistant_validation_timeout_and_gemini_unavailable(tmp_path):
+    from gemini_service import GeminiServiceError
+
+    app = create_app({"TESTING": True, "SKIP_MODEL_LOAD": True, "DATA_DIR": str(tmp_path)})
+    client = app.test_client()
+
+    assert client.post("/api/assistant", json={}).status_code == 400
+    assert client.post("/api/assistant", json={"question": "   "}).status_code == 400
+    assert client.post("/api/assistant", json={"question": "a" * 1501}).status_code == 400
+
+    with patch.dict(os.environ, {}, clear=True):
+        os.environ.pop("GEMINI_API_KEY", None)
+        res_no_key = client.post("/api/assistant", json={"question": "How to prevent early blight?"})
+        assert res_no_key.status_code == 503
+        assert res_no_key.get_json()["error"] == "GEMINI_NOT_CONFIGURED"
+
+    with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), patch(
+        "gemini_service._post_gemini_json",
+        side_effect=GeminiServiceError("Timed out", status_code=504, code="GEMINI_TIMEOUT"),
+    ):
+        res_to = client.post("/api/assistant", json={"question": "How to prevent early blight?"})
+        assert res_to.status_code == 504
+        assert res_to.get_json()["error"] == "GEMINI_TIMEOUT"
+
+    with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), patch(
+        "gemini_service._post_gemini_json",
+        side_effect=GeminiServiceError("Busy", status_code=503, code="GEMINI_TEMPORARY_UNAVAILABLE"),
+    ):
+        res_503 = client.post("/api/assistant", json={"question": "How to prevent early blight?"})
+        assert res_503.status_code == 503
+        assert res_503.get_json()["error"] == "GEMINI_TEMPORARY_UNAVAILABLE"
