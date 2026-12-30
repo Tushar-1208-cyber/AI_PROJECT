@@ -3,8 +3,11 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#1E4D2B">
     <title data-en="AgriPest - AI-Powered Pest Detection for Farmers" data-hi="AgriPest - किसानों के लिए AI-संचालित कीट पहचान">AgriPest - AI-Powered Pest Detection for Farmers</title>
-    <link rel="stylesheet" href="styles.css?v=15">
+    <link rel="manifest" href="manifest.webmanifest">
+    <link rel="apple-touch-icon" href="assets/icon-192.png">
+    <link rel="stylesheet" href="styles.css?v=16">
 </head>
 <body>
     <header class="header">
@@ -52,6 +55,22 @@
         </div>
     </header>
     <div class="mobile-nav-backdrop" id="mobileNavBackdrop" hidden></div>
+
+    <div class="pwa-status-bar" id="offlineStatusBar" role="region" aria-label="Connectivity and offline status">
+        <div class="container pwa-status-inner">
+            <div class="pwa-status-left">
+                <span class="network-pill online" id="networkStatusBadge" data-en="Online" data-hi="ऑनलाइन">Online</span>
+                <span class="pwa-offline-note" id="offlineFeatureNote" style="display: none;" data-en="Offline Mode: Saved history, advice, weather alerts &amp; chats remain viewable. Live AI requires internet." data-hi="ऑफ़लाइन मोड: सहेजा गया इतिहास, सलाह, मौसम और चैट देख सकते हैं। लाइव AI के लिए इंटरनेट आवश्यक है।">Offline Mode: Saved history, advice, weather alerts &amp; chats remain viewable. Live AI requires internet.</span>
+            </div>
+            <div class="pwa-actions">
+                <span class="queue-pill" id="offlineQueueCount" style="display: none;">0 pending</span>
+                <button type="button" class="btn-secondary pwa-mini-btn" id="syncQueueBtn" style="display: none;" data-en="Sync Now" data-hi="अभी सिंक करें">Sync Now</button>
+                <button type="button" class="btn-primary pwa-mini-btn" id="installAppBtn" style="display: none;" data-en="Install App" data-hi="ऐप इंस्टॉल करें">Install App</button>
+                <span class="pwa-install-hint" id="installHelpText" data-en="Installable PWA · Works offline for saved data" data-hi="इंस्टॉल करने योग्य PWA · सहेजा डेटा ऑफ़लाइन उपलब्ध">Installable PWA · Works offline for saved data</span>
+            </div>
+        </div>
+    </div>
+    <div id="offlineQueueBanner" class="system-status-banner info" role="status" style="display: none;"></div>
 
     <main>
         <!-- Hero Section -->
@@ -792,7 +811,7 @@
         </div>
     </footer>
 
-    <script src="config.js?v=15"></script>
-    <script src="script.js?v=15"></script>
+    <script src="config.js?v=16"></script>
+    <script src="script.js?v=16"></script>
 </body>
 </html>
