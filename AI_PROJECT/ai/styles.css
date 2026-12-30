@@ -2034,3 +2034,118 @@ select:focus-visible {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 }
+
+/* Voice-Based AI Assistant */
+.assistant-section {
+    padding: 4.5rem 0;
+    background: #f6fbf7;
+    scroll-margin-top: 90px;
+}
+
+.assistant-controls-card {
+    background: var(--white);
+    border: 1px solid var(--border-color);
+    border-radius: 18px;
+    padding: 1.35rem;
+    box-shadow: var(--shadow);
+    margin-bottom: 1.25rem;
+}
+
+.assistant-input-row {
+    display: flex;
+    gap: 0.75rem;
+    align-items: stretch;
+    flex-wrap: wrap;
+}
+
+.assistant-textarea {
+    flex: 1 1 260px;
+    padding: 0.75rem 0.95rem;
+    border: 1px solid #cbd5e1;
+    border-radius: 12px;
+    font-family: inherit;
+    font-size: 0.98rem;
+    resize: vertical;
+    min-height: 52px;
+    color: var(--text-dark);
+    background: #f8fafc;
+}
+
+.assistant-mic-btn.is-listening {
+    background: #fee2e2;
+    color: #991b1b;
+    border-color: #fca5a5;
+}
+
+.assistant-voice-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.6rem;
+    margin-top: 0.9rem;
+    padding-top: 0.85rem;
+    border-top: 1px solid var(--border-color);
+}
+
+.assistant-voice-label {
+    font-size: 0.9rem;
+    font-weight: 600;
+    color: var(--text-grey);
+}
+
+.assistant-tts-status {
+    font-size: 0.85rem;
+    color: var(--text-grey);
+    margin-left: auto;
+}
+
+.assistant-chat-list {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+}
+
+.assistant-exchange-card {
+    background: var(--white);
+    border: 1px solid var(--border-color);
+    border-radius: 16px;
+    padding: 1.2rem 1.35rem;
+    box-shadow: var(--shadow);
+}
+
+.assistant-exchange-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.5rem;
+    margin-bottom: 0.55rem;
+    font-size: 0.82rem;
+    color: var(--text-grey);
+}
+
+.assistant-q {
+    font-weight: 600;
+    color: var(--primary-green);
+    margin-bottom: 0.55rem;
+    line-height: 1.5;
+}
+
+.assistant-a {
+    color: var(--text-dark);
+    line-height: 1.65;
+    margin-bottom: 0.6rem;
+}
+
+.assistant-tips {
+    margin: 0.4rem 0 0;
+    padding-left: 1.2rem;
+    font-size: 0.9rem;
+    color: var(--text-grey);
+}
+
+.assistant-exchange-actions {
+    display: flex;
+    gap: 0.5rem;
+    margin-top: 0.75rem;
+    flex-wrap: wrap;
+}
