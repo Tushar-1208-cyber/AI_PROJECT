@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title data-en="AgriPest - AI-Powered Pest Detection for Farmers" data-hi="AgriPest - किसानों के लिए AI-संचालित कीट पहचान">AgriPest - AI-Powered Pest Detection for Farmers</title>
-    <link rel="stylesheet" href="styles.css?v=11">
+    <link rel="stylesheet" href="styles.css?v=13">
 </head>
 <body>
     <header class="header">
@@ -28,6 +28,7 @@
                     <li><a href="#home" data-en="Home" data-hi="होम">Home</a></li>
                     <li><a href="#identify" data-en="Identify" data-hi="पहचानें">Identify</a></li>
                     <li><a href="#disease" data-en="Disease Check" data-hi="रोग जांच">Disease Check</a></li>
+                    <li><a href="#advisor" data-en="Treatment" data-hi="उपचार सलाह">Treatment</a></li>
                     <li><a href="#gallery" data-en="Gallery" data-hi="गैलरी">Gallery</a></li>
                     <li><a href="#about" data-en="About" data-hi="के बारे में">About</a></li>
                     <li class="mobile-only-cta"><button type="button" class="btn-primary start-btn" data-en="Start Identifying →" data-hi="पहचान शुरू करें →">Start Identifying →</button></li>
@@ -366,6 +367,9 @@
                             </div>
                             <p id="gradcamNotice" class="gradcam-notice" style="display: none;"></p>
                         </div>
+                        <div class="result-advisor-cta">
+                            <button type="button" class="btn-primary advisor-cta-btn" id="getInsectAdviceBtn" data-en="Get AI Treatment Advice" data-hi="AI उपचार और रोकथाम सलाह प्राप्त करें">Get AI Treatment Advice</button>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -479,7 +483,89 @@
                                 <span class="value" id="diseaseNextSteps">-</span>
                             </div>
                         </div>
+                        <div class="result-advisor-cta">
+                            <button type="button" class="btn-primary advisor-cta-btn" id="getDiseaseAdviceBtn" data-en="Get AI Treatment Advice" data-hi="AI उपचार और रोकथाम सलाह प्राप्त करें">Get AI Treatment Advice</button>
+                        </div>
                     </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- AI Treatment & Prevention Advisor Section -->
+        <section id="advisor" class="advisor-section">
+            <div class="container">
+                <div class="history-header">
+                    <div>
+                        <h2 class="section-title" data-en="AI Treatment &amp; Prevention Advisor" data-hi="AI उपचार और रोकथाम सलाहकार">AI Treatment &amp; Prevention Advisor</h2>
+                        <p class="section-subtitle" data-en="Integrated Pest Management (IPM) guidance prioritizing safe, non-chemical methods from your insect or crop disease results." data-hi="आपके कीट या फसल रोग के परिणामों के आधार पर सुरक्षित, गैर-रासायनिक और एकीकृत कीट प्रबंधन (IPM) सलाह।">Integrated Pest Management (IPM) guidance prioritizing safe, non-chemical methods from your insect or crop disease results.</p>
+                    </div>
+                    <div class="advisor-toolbar">
+                        <button type="button" class="btn-primary" id="regenerateAdviceBtn" style="display: none;" data-en="Regenerate Advice" data-hi="सलाह पुनः बनाएं">Regenerate Advice</button>
+                        <button type="button" class="btn-secondary" id="advisorClearBtn" style="display: none;" data-en="Clear" data-hi="साफ़ करें">Clear</button>
+                    </div>
+                </div>
+
+                <div id="advisorEmptyState" class="advisor-empty-card">
+                    <p data-en="Run an Insect Identification or Crop Disease Check above, then click &ldquo;Get AI Treatment Advice&rdquo; on the result card to generate tailored IPM recommendations." data-hi="ऊपर कीट पहचान या फसल रोग जांच चलाएं, और फिर परिणाम कार्ड पर &ldquo;AI उपचार और रोकथाम सलाह प्राप्त करें&rdquo; बटन दबाएं।">Run an Insect Identification or Crop Disease Check above, then click &ldquo;Get AI Treatment Advice&rdquo; on the result card to generate tailored IPM recommendations.</p>
+                </div>
+
+                <div id="advisorLoading" class="system-status-banner info" role="status" style="display: none;" data-en="Generating safe IPM treatment and prevention advice..." data-hi="सुरक्षित IPM उपचार और रोकथाम सलाह तैयार की जा रही है...">Generating safe IPM treatment and prevention advice...</div>
+
+                <div class="inline-error-banner" id="advisorErrorBanner" role="alert" style="display: none;">
+                    <span id="advisorErrorText"></span>
+                    <button type="button" class="btn-secondary retry-btn" id="advisorRetryBtn" data-en="Retry" data-hi="पुनः प्रयास करें">Retry</button>
+                </div>
+
+                <div id="advisorResultsCard" class="advisor-results-card" style="display: none;">
+                    <div class="advisor-context-bar">
+                        <div class="advisor-context-meta">
+                            <h3 id="advisorTargetLabel">-</h3>
+                            <p id="advisorCropLabel">-</p>
+                        </div>
+                        <span class="status-badge" id="advisorStatusBadge" style="display: none;"></span>
+                    </div>
+                    <p id="advisorSummary" class="advisor-summary">-</p>
+
+                    <div class="advisor-grid">
+                        <div class="advisor-card">
+                            <h4 data-en="1. Immediate Actions" data-hi="1. त्वरित कदम">1. Immediate Actions</h4>
+                            <ul id="advisorImmediateList"></ul>
+                        </div>
+                        <div class="advisor-card">
+                            <h4 data-en="2. Treatment Recommendations (IPM)" data-hi="2. उपचार सुझाव (IPM)">2. Treatment Recommendations (IPM)</h4>
+                            <ul id="advisorTreatmentList"></ul>
+                        </div>
+                        <div class="advisor-card">
+                            <h4 data-en="3. Natural &amp; Non-Chemical Methods" data-hi="3. प्राकृतिक और गैर-रासायनिक तरीके">3. Natural &amp; Non-Chemical Methods</h4>
+                            <ul id="advisorNaturalList"></ul>
+                        </div>
+                        <div class="advisor-card">
+                            <h4 data-en="4. Prevention Methods" data-hi="4. रोकथाम के तरीके">4. Prevention Methods</h4>
+                            <ul id="advisorPreventionList"></ul>
+                        </div>
+                        <div class="advisor-card">
+                            <h4 data-en="5. Monitoring Instructions" data-hi="5. निगरानी निर्देश">5. Monitoring Instructions</h4>
+                            <ul id="advisorMonitoringList"></ul>
+                        </div>
+                        <div class="advisor-card">
+                            <h4 data-en="6. Safety Precautions" data-hi="6. सुरक्षा सावधानियाँ">6. Safety Precautions</h4>
+                            <ul id="advisorSafetyList"></ul>
+                        </div>
+                        <div class="advisor-card advisor-card-wide">
+                            <h4 data-en="7. When to Consult an Agricultural Expert" data-hi="7. कृषि विशेषज्ञ से कब संपर्क करें">7. When to Consult an Agricultural Expert</h4>
+                            <p id="advisorExpertText">-</p>
+                        </div>
+                    </div>
+
+                    <div class="advisor-disclaimer" role="note">
+                        <strong>⚠ </strong><span id="advisorDisclaimer">-</span>
+                    </div>
+                </div>
+
+                <div class="saved-advice-block">
+                    <h3 class="saved-advice-heading" data-en="Saved Treatment Advice" data-hi="सहेजी गई उपचार सलाह">Saved Treatment Advice</h3>
+                    <p id="savedAdviceEmpty" class="history-empty" data-en="No saved treatment advice yet." data-hi="अभी तक कोई उपचार सलाह सहेजी नहीं गई है।">No saved treatment advice yet.</p>
+                    <div id="savedAdviceList" class="saved-advice-grid"></div>
                 </div>
             </div>
         </section>
@@ -539,7 +625,7 @@
         </div>
     </footer>
 
-    <script src="config.js?v=12"></script>
-    <script src="script.js?v=12"></script>
+    <script src="config.js?v=13"></script>
+    <script src="script.js?v=13"></script>
 </body>
 </html>
