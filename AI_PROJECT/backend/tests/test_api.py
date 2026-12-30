@@ -669,3 +669,156 @@ def test_single_service_serves_frontend_and_blocks_sensitive_paths(tmp_path):
     assert client.get("/backend/app.py").status_code == 404
     assert client.get("/.env").status_code == 404
     assert client.get("/../.env").status_code == 404
+
+
+def test_analyze_disease_success_healthy_and_non_plant(tmp_path):
+    app = create_app({"TESTING": True, "SKIP_MODEL_LOAD": True, "DATA_DIR": str(tmp_path)})
+    client = app.test_client()
+
+    disease_payload = {
+        "analysis_type": "crop_disease",
+        "is_plant": True,
+        "is_healthy": False,
+        "is_uncertain": False,
+        "crop_name": "Tomato",
+        "disease_name": "Early Blight",
+        "scientific": "Alternaria solani",
+        "disease_category": "Fungal",
+        "symptoms": "Dark concentric ring spots on lower leaves.",
+        "causes": "Alternaria solani fungus favored by warm humid weather.",
+        "severity": "Moderate",
+        "severity_code": "moderate",
+        "confidence_note": "High visual match with concentric target-board lesions.",
+        "next_steps": "Remove infected lower leaves and consult an agronomist for fungicide guidance.",
+        "name": "Early Blight",
+        "harmful": "Moderate",
+        "status_code": "moderate",
+        "recommendation": "Remove infected lower leaves and consult an agronomist for fungicide guidance.",
+        "description": "Dark concentric ring spots on lower leaves.",
+        "translations": {
+            "en": {
+                "crop_name": "Tomato",
+                "disease_name": "Early Blight",
+                "scientific": "Alternaria solani",
+                "disease_category": "Fungal",
+                "symptoms": "Dark concentric ring spots on lower leaves.",
+                "causes": "Alternaria solani fungus favored by warm humid weather.",
+                "severity": "Moderate",
+                "severity_code": "moderate",
+                "confidence_note": "High visual match with concentric target-board lesions.",
+                "next_steps": "Remove infected lower leaves and consult an agronomist for fungicide guidance.",
+                "name": "Early Blight",
+                "harmful": "Moderate",
+                "status_code": "moderate",
+                "is_plant": True,
+                "is_healthy": False,
+                "is_uncertain": False,
+            },
+            "hi": {
+                "crop_name": "टमाटर",
+                "disease_name": "अगेती झुलसा (Early Blight)",
+                "scientific": "Alternaria solani",
+                "disease_category": "फफूंद जनित (Fungal)",
+                "symptoms": "निचली पत्तियों पर गहरे संकेंद्रित गोल धब्बे।",
+                "causes": "गर्म और आर्द्र मौसम में Alternaria solani फफूंद।",
+                "severity": "मध्यम",
+                "severity_code": "moderate",
+                "confidence_note": "लक्षणों से मजबूत मिलान।",
+                "next_steps": "संक्रमित निचली पत्तियां हटाएं और कृषि विशेषज्ञ से परामर्श करें।",
+                "name": "अगेती झुलसा (Early Blight)",
+                "harmful": "मध्यम",
+                "status_code": "moderate",
+                "is_plant": True,
+                "is_healthy": False,
+                "is_uncertain": False,
+            },
+        },
+    }
+
+    with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), patch(
+        "app.identify_crop_disease_with_gemini", return_value=disease_payload
+    ) as mock_disease:
+        res = client.post(
+            "/analyze-disease",
+            json={"image": _make_base64_image(), "lang": "en", "crop": "Tomato", "plant_part": "Leaf"},
+        )
+        assert res.status_code == 200
+        body = res.get_json()
+        assert body["success"] is True
+        assert body["analysis_type"] == "crop_disease"
+        assert body["disease_name"] == "Early Blight"
+        assert body["severity_code"] == "moderate"
+        assert body["translations"]["hi"]["crop_name"] == "टमाटर"
+        assert body["record_id"] is not None
+        assert body["image_url"].startswith("/api/uploads/")
+        assert "top_predictions" not in body
+        mock_disease.assert_called_once()
+
+    hist_res = client.get("/api/identifications")
+    assert hist_res.status_code == 200
+    hist_items = hist_res.get_json()["identifications"]
+    assert any(item["result"].get("analysis_type") == "crop_disease" for item in hist_items)
+
+    healthy_payload = {
+        **disease_payload,
+        "is_healthy": True,
+        "disease_name": "Healthy Plant",
+        "severity": "Low",
+        "severity_code": "healthy",
+    }
+    with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), patch(
+        "app.identify_crop_disease_with_gemini", return_value=healthy_payload
+    ):
+        res_healthy = client.post("/analyze-disease", json={"image": _make_base64_image(), "lang": "en"})
+        assert res_healthy.status_code == 200
+        assert res_healthy.get_json()["is_healthy"] is True
+        assert res_healthy.get_json()["severity_code"] == "healthy"
+
+    non_plant_payload = {
+        **disease_payload,
+        "is_plant": False,
+        "is_healthy": False,
+        "is_uncertain": True,
+        "crop_name": "Not a plant / Unknown",
+        "disease_name": "No Crop or Leaf Detected",
+        "severity": "Uncertain",
+        "severity_code": "uncertain",
+    }
+    with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), patch(
+        "app.identify_crop_disease_with_gemini", return_value=non_plant_payload
+    ):
+        res_non_plant = client.post("/analyze-disease", json={"image": _make_base64_image(), "lang": "en"})
+        assert res_non_plant.status_code == 200
+        assert res_non_plant.get_json()["is_plant"] is False
+        assert res_non_plant.get_json()["severity_code"] == "uncertain"
+
+
+def test_analyze_disease_validation_and_gemini_failures(tmp_path):
+    app = create_app({"TESTING": True, "SKIP_MODEL_LOAD": True, "DATA_DIR": str(tmp_path)})
+    client = app.test_client()
+
+    res_missing = client.post("/analyze-disease", json={})
+    assert res_missing.status_code == 400
+
+    res_invalid = client.post("/analyze-disease", json={"image": "not-an-image-at-all"})
+    assert res_invalid.status_code == 400
+
+    with patch.dict(os.environ, {}, clear=True):
+        os.environ.pop("GEMINI_API_KEY", None)
+        res_no_key = client.post("/analyze-disease", json={"image": _make_base64_image()})
+        assert res_no_key.status_code == 503
+        assert res_no_key.get_json()["error"] == "GEMINI_NOT_CONFIGURED"
+
+    from gemini_service import GeminiServiceError
+
+    with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), patch(
+        "app.identify_crop_disease_with_gemini",
+        side_effect=GeminiServiceError(
+            "Gemini API returned status 503",
+            status_code=503,
+            code="GEMINI_TEMPORARY_UNAVAILABLE",
+        ),
+    ):
+        res_503 = client.post("/analyze-disease", json={"image": _make_base64_image()})
+        assert res_503.status_code == 503
+        assert res_503.get_json()["error"] == "GEMINI_TEMPORARY_UNAVAILABLE"
