@@ -666,6 +666,10 @@ def test_single_service_serves_frontend_and_blocks_sensitive_paths(tmp_path):
     res_asset = client.get("/assets/ladybug.jpg")
     assert res_asset.status_code == 200
 
+    assert client.get("/manifest.webmanifest").status_code == 200
+    assert client.get("/sw.js").status_code == 200
+    assert client.get("/offline.html").status_code == 200
+
     assert client.get("/backend/app.py").status_code == 404
     assert client.get("/.env").status_code == 404
     assert client.get("/../.env").status_code == 404
