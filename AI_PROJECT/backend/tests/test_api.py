@@ -962,3 +962,152 @@ def test_treatment_advice_validation_and_gemini_failures(tmp_path):
         res_503 = client.post("/api/treatment-advice", json={"source_type": "crop_disease", "target_name": "Early Blight"})
         assert res_503.status_code == 503
         assert res_503.get_json()["error"] == "GEMINI_TEMPORARY_UNAVAILABLE"
+
+
+def test_weather_risk_success_dedup_persistence_and_risk_levels(tmp_path):
+    from datetime import datetime, timezone
+
+    app = create_app({"TESTING": True, "SKIP_MODEL_LOAD": True, "DATA_DIR": str(tmp_path)})
+    client = app.test_client()
+
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M")
+    sample_weather = {
+        "provider": "Open-Meteo",
+        "license": "CC BY 4.0",
+        "location_name": "Pune, Maharashtra, India",
+        "latitude": 18.5204,
+        "longitude": 73.8567,
+        "timezone": "Asia/Kolkata",
+        "observed_time": now_iso,
+        "fetched_at": now_iso,
+        "forecast_period": "2026-12-30 to 2027-01-03",
+        "is_incomplete": False,
+        "is_stale": False,
+        "current": {
+            "temperature_c": 26.5,
+            "humidity_pct": 82,
+            "rainfall_mm": 3.2,
+            "precipitation_probability_pct": 70,
+            "wind_speed_kmh": 11.4,
+            "weather_code": 61,
+            "condition_en": "Slight rain",
+            "condition_hi": "हल्की बारिश",
+        },
+        "forecast": [
+            {"date": f"2026-12-3{i}", "condition_en": "Slight rain", "condition_hi": "हल्की बारिश", "temp_min_c": 20, "temp_max_c": 28, "precipitation_mm": 2.0, "precipitation_probability_pct": 60, "wind_max_kmh": 12}
+            for i in range(5)
+        ],
+    }
+
+    for r_code, r_en, r_hi in [("low", "Low", "कम"), ("moderate", "Moderate", "मध्यम"), ("high", "High", "उच्च")]:
+        mock_wx_ai = {
+            "risk_code": r_code,
+            "en": {
+                "summary": f"{r_en} potential risk for Tomato.",
+                "potential_risks": ["Early blight favorability"],
+                "contributing_weather": ["82% humidity and 26.5°C"],
+                "preventive_actions": ["Improve airflow and drainage."],
+                "monitoring_recommendations": ["Scout lower leaves every 2 days."],
+                "when_to_consult_expert": "Consult KVK if lesions appear.",
+                "disclaimer": "Potential risk only, not a confirmed outbreak.",
+            },
+            "hi": {
+                "summary": f"टमाटर के लिए {r_hi} संभावित जोखिम।",
+                "potential_risks": ["अगेती झुलसा अनुकूल स्थिति"],
+                "contributing_weather": ["82% नमी और 26.5°C"],
+                "preventive_actions": ["हवा का प्रवाह और जल निकासी सुधारें।"],
+                "monitoring_recommendations": ["हर 2 दिन में निचली पत्तियां जांचें।"],
+                "when_to_consult_expert": "धब्बे दिखने पर KVK से संपर्क करें।",
+                "disclaimer": "यह केवल संभावित जोखिम है, प्रकोप की पुष्टि नहीं।",
+            },
+        }
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), patch(
+            "app.get_weather_for_location", return_value=sample_weather
+        ), patch("gemini_service._post_gemini_json", return_value=(mock_wx_ai, "gemini-3.5-flash-lite")):
+            res = client.post("/api/weather-risk", json={"location": "Pune", "crop": "Tomato", "lang": "en"})
+            assert res.status_code == 200
+            body = res.get_json()
+            assert body["success"] is True
+            assert body["assessment"]["risk_code"] == r_code
+            assert body["assessment"]["risk_level"] == r_en
+            assert body["assessment"]["translations"]["hi"]["risk_level"] == r_hi
+            assert body["weather"]["provider"] == "Open-Meteo"
+
+    # Deduplication check: identical conditions for 'high' again -> deduplicated=True
+    with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), patch(
+        "app.get_weather_for_location", return_value=sample_weather
+    ), patch("gemini_service._post_gemini_json", return_value=(mock_wx_ai, "gemini-3.5-flash-lite")):
+        res_dup = client.post("/api/weather-risk", json={"location": "Pune", "crop": "Tomato", "lang": "en"})
+        assert res_dup.status_code == 200
+        assert res_dup.get_json()["deduplicated"] is True
+        alert_id = res_dup.get_json()["alert_id"]
+
+    # Persistence GET + DELETE
+    list_res = client.get("/api/weather-risk")
+    assert list_res.status_code == 200
+    assert len(list_res.get_json()["alerts"]) == 3
+    assert client.get(f"/api/weather-risk/{alert_id}").status_code == 200
+    assert client.delete(f"/api/weather-risk/{alert_id}").status_code == 200
+    assert client.get(f"/api/weather-risk/{alert_id}").status_code == 404
+
+    # Stale weather -> deterministic Uncertain without calling Gemini
+    stale_weather = {**sample_weather, "is_stale": True}
+    with patch("app.get_weather_for_location", return_value=stale_weather), patch(
+        "gemini_service._post_gemini_json"
+    ) as mock_gem:
+        res_stale = client.post("/api/weather-risk", json={"location": "Pune", "crop": "Tomato", "lang": "hi"})
+        assert res_stale.status_code == 200
+        assert res_stale.get_json()["assessment"]["risk_code"] == "uncertain"
+        mock_gem.assert_not_called()
+
+
+def test_weather_risk_errors_missing_location_timeout_invalid_and_gemini_unavailable(tmp_path):
+    from weather_service import WeatherServiceError
+
+    app = create_app({"TESTING": True, "SKIP_MODEL_LOAD": True, "DATA_DIR": str(tmp_path)})
+    client = app.test_client()
+
+    assert client.post("/api/weather-risk", json={}).status_code == 400
+    assert client.post("/api/weather-risk", json={"crop": "UnknownCrop", "location": "Pune"}).status_code == 400
+    assert client.post("/api/weather-risk", json={"crop": "Tomato"}).status_code == 400
+    assert client.post("/api/weather-risk", json={"crop": "Tomato", "latitude": "bad", "longitude": 73.8}).status_code == 400
+
+    with patch(
+        "app.get_weather_for_location",
+        side_effect=WeatherServiceError("Weather service timed out.", status_code=504, code="WEATHER_TIMEOUT"),
+    ):
+        res_to = client.post("/api/weather-risk", json={"crop": "Tomato", "location": "Pune"})
+        assert res_to.status_code == 504
+        assert res_to.get_json()["error"] == "WEATHER_TIMEOUT"
+
+    with patch(
+        "app.get_weather_for_location",
+        side_effect=WeatherServiceError("Weather API returned invalid JSON.", status_code=502, code="WEATHER_INVALID_RESPONSE"),
+    ):
+        res_inv = client.post("/api/weather-risk", json={"crop": "Tomato", "location": "Pune"})
+        assert res_inv.status_code == 502
+
+    # When Gemini is unavailable, real weather still returns with risk_code='uncertain' & gemini_available=False
+    valid_wx = {
+        "provider": "Open-Meteo",
+        "license": "CC BY 4.0",
+        "location_name": "Nashik, Maharashtra, India",
+        "latitude": 20.0,
+        "longitude": 73.78,
+        "timezone": "Asia/Kolkata",
+        "observed_time": "2026-12-30T10:00",
+        "fetched_at": "2026-12-30T10:00:00Z",
+        "forecast_period": "2026-12-30 to 2027-01-03",
+        "is_incomplete": False,
+        "is_stale": False,
+        "current": {"temperature_c": 24, "humidity_pct": 60, "rainfall_mm": 0, "precipitation_probability_pct": 10, "wind_speed_kmh": 8, "condition_en": "Clear sky", "condition_hi": "साफ आसमान"},
+        "forecast": [],
+    }
+    with patch.dict(os.environ, {}, clear=True), patch("app.get_weather_for_location", return_value=valid_wx):
+        os.environ.pop("GEMINI_API_KEY", None)
+        res_no_gem = client.post("/api/weather-risk", json={"crop": "Tomato", "location": "Nashik"})
+        assert res_no_gem.status_code == 200
+        b = res_no_gem.get_json()
+        assert b["gemini_available"] is False
+        assert b["gemini_error"] == "GEMINI_NOT_CONFIGURED"
+        assert b["assessment"]["risk_code"] == "uncertain"
