@@ -30,6 +30,7 @@
     const config = {
         API_BASE_URL,
         ANALYZE_URL: `${API_BASE_URL}/analyze`,
+        DISEASE_ANALYZE_URL: `${API_BASE_URL}/analyze-disease`,
         PREDICT_DETAILED_URL: `${API_BASE_URL}/predict-detailed`,
         GEMINI_PROXY_URL: `${API_BASE_URL}/predict-gemini`,
         HEALTH_URL: `${API_BASE_URL}/health`,
