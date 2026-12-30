@@ -16,11 +16,16 @@
     let lastWeatherResult = null;
     let lastWeatherCoords = null;
     let cachedWeatherAlerts = null;
+    let cachedAssistantMessages = null;
+    let lastAssistantAnswerText = '';
+    let activeRecognition = null;
+    let isListening = false;
     let lastHealthStatus = null;
     let activeAnalysisController = null;
     let activeDiseaseController = null;
     let activeAdvisorController = null;
     let activeWeatherController = null;
+    let activeAssistantController = null;
     let listenersBound = false;
     let cachedHistoryItems = null;
     let preferenceSaveSeq = 0;
@@ -94,7 +99,18 @@
             weatherGeoDenied: 'Location permission denied or unavailable. Please enter your city, district, or state manually.',
             weatherGeoUnsupported: 'Browser geolocation is not supported. Please enter your location manually.',
             weatherFailed: 'Could not fetch weather or pest risk assessment. Please try again.',
-            weatherLocating: 'Requesting browser location...'
+            weatherLocating: 'Requesting browser location...',
+            assistantEmptyQuestion: 'Please type or speak a farming question first.',
+            assistantMicUnsupported: 'Voice input (Web Speech API) is not supported in this browser. Please type your question.',
+            assistantMicDenied: 'Microphone permission was denied or is unavailable. Please type your question.',
+            assistantMicError: 'Could not recognize speech clearly. Please try again or type your question.',
+            assistantFailed: 'Assistant request failed. Please check that the backend server is running and try again.',
+            assistantTtsUnsupported: 'Voice playback is unavailable in this browser; you can read the full text below.',
+            assistantStatusReady: 'Ready',
+            assistantStatusListening: 'Listening...',
+            assistantStatusProcessing: 'Processing...',
+            assistantStatusSpeaking: 'Speaking...',
+            assistantConfirmClear: 'Clear all assistant conversation history?'
         },
         hi: {
             title: 'AgriPest - किसानों के लिए AI-संचालित कीट पहचान',
@@ -141,7 +157,18 @@
             weatherGeoDenied: 'स्थान की अनुमति अस्वीकृत या अनुपलब्ध है। कृपया अपना शहर, जिला या राज्य मैन्युअल रूप से दर्ज करें।',
             weatherGeoUnsupported: 'ब्राउज़र जियोलोकेशन समर्थित नहीं है। कृपया अपना स्थान मैन्युअल रूप से दर्ज करें।',
             weatherFailed: 'मौसम या कीट जोखिम आकलन प्राप्त नहीं हो सका। कृपया पुनः प्रयास करें।',
-            weatherLocating: 'ब्राउज़र स्थान प्राप्त किया जा रहा है...'
+            weatherLocating: 'ब्राउज़र स्थान प्राप्त किया जा रहा है...',
+            assistantEmptyQuestion: 'कृपया पहले खेती से जुड़ा कोई प्रश्न लिखें या बोलें।',
+            assistantMicUnsupported: 'इस ब्राउज़र में वॉइस इनपुट (Web Speech API) समर्थित नहीं है। कृपया प्रश्न लिखें।',
+            assistantMicDenied: 'माइक्रोफ़ोन की अनुमति अस्वीकृत या अनुपलब्ध है। कृपया अपना प्रश्न लिखें।',
+            assistantMicError: 'आवाज़ स्पष्ट रूप से समझ नहीं आई। कृपया पुनः प्रयास करें या लिखें।',
+            assistantFailed: 'सहायक से उत्तर प्राप्त नहीं हो सका। कृपया बैकएंड सर्वर की जांच करें और पुनः प्रयास करें।',
+            assistantTtsUnsupported: 'इस ब्राउज़र में वॉइस प्लेबैक उपलब्ध नहीं है; आप नीचे पूरा उत्तर पढ़ सकते हैं।',
+            assistantStatusReady: 'तैयार',
+            assistantStatusListening: 'सुन रहे हैं...',
+            assistantStatusProcessing: 'प्रोसेस हो रहा है...',
+            assistantStatusSpeaking: 'बोल रहे हैं...',
+            assistantConfirmClear: 'क्या आप सहायक बातचीत का पूरा इतिहास साफ़ करना चाहते हैं?'
         }
     };
 
@@ -451,6 +478,18 @@
         if (weatherLocInput) {
             weatherLocInput.setAttribute('placeholder', currentLang === 'hi' ? 'जैसे: नासिक, पुणे, लखनऊ' : 'e.g., Nashik, Pune, Lucknow');
         }
+        const assistantInput = document.getElementById('assistantInput');
+        if (assistantInput) {
+            assistantInput.setAttribute(
+                'placeholder',
+                currentLang === 'hi'
+                    ? 'अपना प्रश्न पूछें (या भेजने से पहले बोलकर संपादित करें)...'
+                    : 'Ask a question (or click Speak to dictate and edit before sending)...'
+            );
+        }
+        if (!isListening) {
+            setAssistantStatus('assistantStatusReady', 'beneficial');
+        }
 
         const previewImg = document.getElementById('previewImage');
         if (previewImg) previewImg.setAttribute('alt', t('previewAlt'));
@@ -520,6 +559,9 @@
             }
             if (Array.isArray(cachedWeatherAlerts)) {
                 renderSavedWeatherAlerts({ useCacheOnly: true });
+            }
+            if (Array.isArray(cachedAssistantMessages)) {
+                renderAssistantHistory({ useCacheOnly: true });
             }
         }
     }
@@ -1748,6 +1790,35 @@
                 }
             });
         }
+
+        const assistantMicBtn = document.getElementById('assistantMicBtn');
+        if (assistantMicBtn) {
+            assistantMicBtn.addEventListener('click', () => {
+                if (isListening) stopVoiceInput();
+                else startVoiceInput();
+            });
+        }
+        const assistantSendBtn = document.getElementById('assistantSendBtn');
+        if (assistantSendBtn) assistantSendBtn.addEventListener('click', sendAssistantQuestion);
+        const assistantRetryBtn = document.getElementById('assistantRetryBtn');
+        if (assistantRetryBtn) assistantRetryBtn.addEventListener('click', sendAssistantQuestion);
+        const assistantInput = document.getElementById('assistantInput');
+        if (assistantInput) {
+            assistantInput.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    sendAssistantQuestion();
+                }
+            });
+        }
+        const assistantPlayBtn = document.getElementById('assistantPlayBtn');
+        if (assistantPlayBtn) assistantPlayBtn.addEventListener('click', () => speakAssistantText(lastAssistantAnswerText));
+        const assistantPauseBtn = document.getElementById('assistantPauseBtn');
+        if (assistantPauseBtn) assistantPauseBtn.addEventListener('click', pauseAssistantSpeech);
+        const assistantStopBtn = document.getElementById('assistantStopBtn');
+        if (assistantStopBtn) assistantStopBtn.addEventListener('click', stopAssistantSpeech);
+        const clearAssistantBtn = document.getElementById('clearAssistantBtn');
+        if (clearAssistantBtn) clearAssistantBtn.addEventListener('click', clearAssistantHistory);
     }
 
     function openMobileMenu() {
@@ -1785,6 +1856,7 @@
             await renderHistoryList();
             renderSavedAdviceList();
             renderSavedWeatherAlerts();
+            renderAssistantHistory();
             checkBackendHealth();
         });
     }
@@ -2313,6 +2385,344 @@
         }
     }
 
+    function setAssistantStatus(key, badgeClass = 'beneficial') {
+        const badge = document.getElementById('assistantStatusBadge');
+        if (!badge) return;
+        badge.className = `status-badge ${badgeClass}`;
+        badge.textContent = t(key);
+    }
+
+    function showAssistantError(message) {
+        const banner = document.getElementById('assistantErrorBanner');
+        const text = document.getElementById('assistantErrorText');
+        if (banner && text) {
+            text.textContent = message;
+            banner.style.display = 'flex';
+        }
+    }
+
+    function hideAssistantError() {
+        const banner = document.getElementById('assistantErrorBanner');
+        if (banner) banner.style.display = 'none';
+    }
+
+    function stopVoiceInput() {
+        isListening = false;
+        const micBtn = document.getElementById('assistantMicBtn');
+        if (micBtn && micBtn.classList) micBtn.classList.remove('is-listening');
+        if (activeRecognition && typeof activeRecognition.stop === 'function') {
+            try { activeRecognition.stop(); } catch (_err) {}
+        }
+        activeRecognition = null;
+        setAssistantStatus('assistantStatusReady', 'beneficial');
+    }
+
+    function startVoiceInput() {
+        hideAssistantError();
+        const SpeechRec = (typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition))
+            || (typeof globalThis !== 'undefined' && (globalThis.SpeechRecognition || globalThis.webkitSpeechRecognition));
+        if (!SpeechRec) {
+            showAssistantError(t('assistantMicUnsupported'));
+            return false;
+        }
+
+        try {
+            const rec = new SpeechRec();
+            rec.lang = currentLang === 'hi' ? 'hi-IN' : 'en-US';
+            rec.continuous = false;
+            rec.interimResults = false;
+            activeRecognition = rec;
+            isListening = true;
+
+            const micBtn = document.getElementById('assistantMicBtn');
+            if (micBtn && micBtn.classList) micBtn.classList.add('is-listening');
+            setAssistantStatus('assistantStatusListening', 'low');
+
+            rec.onresult = (event) => {
+                const transcript = event && event.results && event.results[0] && event.results[0][0]
+                    ? String(event.results[0][0].transcript || '').trim()
+                    : '';
+                const input = document.getElementById('assistantInput');
+                if (input && transcript) {
+                    input.value = transcript;
+                    if (input.focus) input.focus();
+                }
+                stopVoiceInput();
+            };
+
+            rec.onerror = (event) => {
+                const errCode = event && event.error ? String(event.error) : '';
+                stopVoiceInput();
+                if (errCode === 'not-allowed' || errCode === 'service-not-allowed') {
+                    showAssistantError(t('assistantMicDenied'));
+                } else {
+                    showAssistantError(t('assistantMicError'));
+                }
+            };
+
+            rec.onend = () => {
+                if (isListening) stopVoiceInput();
+            };
+
+            rec.start();
+            return true;
+        } catch (_err) {
+            stopVoiceInput();
+            showAssistantError(t('assistantMicError'));
+            return false;
+        }
+    }
+
+    function updateTtsButtons(speaking, paused = false) {
+        const playBtn = document.getElementById('assistantPlayBtn');
+        const pauseBtn = document.getElementById('assistantPauseBtn');
+        const stopBtn = document.getElementById('assistantStopBtn');
+        if (playBtn) playBtn.disabled = !lastAssistantAnswerText || (speaking && !paused);
+        if (pauseBtn) pauseBtn.disabled = !speaking;
+        if (stopBtn) stopBtn.disabled = !speaking && !paused;
+    }
+
+    function speakAssistantText(text) {
+        const toSpeak = String(text || lastAssistantAnswerText || '').trim();
+        if (!toSpeak) return false;
+        const synth = (typeof window !== 'undefined' && window.speechSynthesis) || (typeof globalThis !== 'undefined' && globalThis.speechSynthesis);
+        const Utterance = (typeof window !== 'undefined' && window.SpeechSynthesisUtterance) || (typeof globalThis !== 'undefined' && globalThis.SpeechSynthesisUtterance);
+        const ttsStatus = document.getElementById('assistantTtsStatus');
+
+        if (!synth || !Utterance) {
+            if (ttsStatus) ttsStatus.textContent = t('assistantTtsUnsupported');
+            return false;
+        }
+
+        if (synth.paused && typeof synth.resume === 'function') {
+            synth.resume();
+            setAssistantStatus('assistantStatusSpeaking', 'moderate');
+            updateTtsButtons(true, false);
+            return true;
+        }
+
+        try {
+            if (typeof synth.cancel === 'function') synth.cancel();
+            const utter = new Utterance(toSpeak);
+            const targetLang = currentLang === 'hi' ? 'hi-IN' : 'en-US';
+            utter.lang = targetLang;
+            if (typeof synth.getVoices === 'function') {
+                const voices = synth.getVoices() || [];
+                const prefix = currentLang === 'hi' ? 'hi' : 'en';
+                const match = voices.find((v) => v && v.lang && v.lang.toLowerCase().startsWith(prefix));
+                if (match) utter.voice = match;
+            }
+            utter.onstart = () => {
+                setAssistantStatus('assistantStatusSpeaking', 'moderate');
+                updateTtsButtons(true, false);
+            };
+            utter.onend = () => {
+                setAssistantStatus('assistantStatusReady', 'beneficial');
+                updateTtsButtons(false, false);
+            };
+            utter.onerror = () => {
+                setAssistantStatus('assistantStatusReady', 'beneficial');
+                updateTtsButtons(false, false);
+                if (ttsStatus) ttsStatus.textContent = t('assistantTtsUnsupported');
+            };
+            synth.speak(utter);
+            setAssistantStatus('assistantStatusSpeaking', 'moderate');
+            updateTtsButtons(true, false);
+            if (ttsStatus) ttsStatus.textContent = '';
+            return true;
+        } catch (_err) {
+            if (ttsStatus) ttsStatus.textContent = t('assistantTtsUnsupported');
+            updateTtsButtons(false, false);
+            return false;
+        }
+    }
+
+    function pauseAssistantSpeech() {
+        const synth = (typeof window !== 'undefined' && window.speechSynthesis) || (typeof globalThis !== 'undefined' && globalThis.speechSynthesis);
+        if (synth && typeof synth.pause === 'function') {
+            synth.pause();
+            updateTtsButtons(true, true);
+        }
+    }
+
+    function stopAssistantSpeech() {
+        const synth = (typeof window !== 'undefined' && window.speechSynthesis) || (typeof globalThis !== 'undefined' && globalThis.speechSynthesis);
+        if (synth && typeof synth.cancel === 'function') {
+            synth.cancel();
+        }
+        setAssistantStatus('assistantStatusReady', 'beneficial');
+        updateTtsButtons(false, false);
+    }
+
+    function gatherSafeAssistantContext() {
+        const crop = (document.getElementById('cropSelect') && document.getElementById('cropSelect').value)
+            || (document.getElementById('diseaseCropSelect') && document.getElementById('diseaseCropSelect').value)
+            || (document.getElementById('weatherCropSelect') && document.getElementById('weatherCropSelect').value)
+            || '';
+        return {
+            crop,
+            last_insect: lastPredictionResult ? (lastPredictionResult.name || '') : '',
+            last_disease: lastDiseaseResult ? (lastDiseaseResult.disease_name || lastDiseaseResult.name || '') : '',
+            last_weather_risk: lastWeatherResult && lastWeatherResult.assessment ? (lastWeatherResult.assessment.risk_level || '') : ''
+        };
+    }
+
+    async function sendAssistantQuestion() {
+        hideAssistantError();
+        const input = document.getElementById('assistantInput');
+        const sendBtn = document.getElementById('assistantSendBtn');
+        const question = input ? input.value.trim() : '';
+
+        if (!question) {
+            showAssistantError(t('assistantEmptyQuestion'));
+            return null;
+        }
+
+        if (activeAssistantController) activeAssistantController.abort();
+        activeAssistantController = new AbortController();
+
+        setAssistantStatus('assistantStatusProcessing', 'low');
+        if (sendBtn) sendBtn.disabled = true;
+
+        try {
+            const cfg = getConfig();
+            const endpoint = cfg.ASSISTANT_URL || (cfg.API_BASE_URL ? `${cfg.API_BASE_URL}/api/assistant` : 'http://localhost:5000/api/assistant');
+            const recentHistory = Array.isArray(cachedAssistantMessages)
+                ? cachedAssistantMessages.slice(-3).map((m) => ({ question: m.question, answer: m.answer }))
+                : [];
+            const resp = await fetch(endpoint, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                signal: activeAssistantController.signal,
+                body: JSON.stringify({
+                    question,
+                    lang: currentLang,
+                    context: gatherSafeAssistantContext(),
+                    history: recentHistory
+                })
+            });
+            const payload = await resp.json().catch(() => ({}));
+            if (!resp.ok || !payload.success) {
+                if (resp.status === 503 && payload.error === 'GEMINI_TEMPORARY_UNAVAILABLE') {
+                    throw new Error(t('geminiBusy'));
+                }
+                throw new Error(payload.message || t('assistantFailed'));
+            }
+
+            if (input) input.value = '';
+            const block = (payload.translations && payload.translations[currentLang]) || payload;
+            lastAssistantAnswerText = block.answer || payload.answer || '';
+            updateTtsButtons(false, false);
+
+            const entry = {
+                id: payload.message_id || Date.now(),
+                question,
+                answer: lastAssistantAnswerText,
+                timestamp: payload.timestamp || Date.now(),
+                payload
+            };
+            cachedAssistantMessages = Array.isArray(cachedAssistantMessages) ? [...cachedAssistantMessages, entry] : [entry];
+            renderAssistantHistory({ useCacheOnly: true });
+            return payload;
+        } catch (err) {
+            if (err && err.name === 'AbortError') return null;
+            showAssistantError((err && err.message) || t('assistantFailed'));
+            return null;
+        } finally {
+            activeAssistantController = null;
+            if (sendBtn) sendBtn.disabled = false;
+            if (!isListening) setAssistantStatus('assistantStatusReady', 'beneficial');
+        }
+    }
+
+    async function renderAssistantHistory(options = {}) {
+        const useCacheOnly = Boolean(options && options.useCacheOnly);
+        const listEl = document.getElementById('assistantChatList');
+        const emptyEl = document.getElementById('assistantChatEmpty');
+        if (!listEl || !emptyEl) return;
+
+        try {
+            let items = cachedAssistantMessages;
+            if (!useCacheOnly || !Array.isArray(items)) {
+                const cfg = getConfig();
+                const endpoint = cfg.ASSISTANT_URL || (cfg.API_BASE_URL ? `${cfg.API_BASE_URL}/api/assistant` : 'http://localhost:5000/api/assistant');
+                if (typeof fetch !== 'function') {
+                    items = [];
+                } else {
+                    const resp = await fetch(endpoint);
+                    const data = resp.ok ? await resp.json() : {};
+                    items = Array.isArray(data.messages) ? data.messages : [];
+                }
+                cachedAssistantMessages = items;
+            }
+
+            listEl.innerHTML = '';
+            if (!items.length) {
+                emptyEl.style.display = 'block';
+                lastAssistantAnswerText = '';
+                updateTtsButtons(false, false);
+                return;
+            }
+            emptyEl.style.display = 'none';
+
+            items.forEach((rec) => {
+                const payload = rec.payload || {};
+                const block = (payload.translations && payload.translations[currentLang]) || payload;
+                const answerText = block.answer || rec.answer || '';
+                const tips = Array.isArray(block.follow_up_tips) ? block.follow_up_tips : [];
+                lastAssistantAnswerText = answerText;
+
+                const card = document.createElement('div');
+                card.className = 'assistant-exchange-card';
+                const dateStr = rec.timestamp ? new Date(rec.timestamp).toLocaleString(currentLang === 'hi' ? 'hi-IN' : 'en-US') : '';
+                const tipsHtml = tips.length
+                    ? `<ul class="assistant-tips">${tips.map((tp) => `<li>${escapeHtml(String(tp))}</li>`).join('')}</ul>`
+                    : '';
+                card.innerHTML = `
+                    <div class="assistant-exchange-head">
+                        <span>${escapeHtml(dateStr)}</span>
+                    </div>
+                    <div class="assistant-q">${escapeHtml(currentLang === 'hi' ? 'प्रश्न: ' : 'Q: ')}${escapeHtml(rec.question || '')}</div>
+                    <div class="assistant-a">${escapeHtml(answerText)}</div>
+                    ${tipsHtml}
+                    <div class="assistant-exchange-actions">
+                        <button type="button" class="btn-secondary assistant-item-speak-btn">${escapeHtml(currentLang === 'hi' ? '▶ सुनें' : '▶ Listen')}</button>
+                        <button type="button" class="btn-secondary assistant-item-del-btn">${escapeHtml(t('deleteRecord'))}</button>
+                    </div>
+                `;
+                card.querySelector('.assistant-item-speak-btn').addEventListener('click', () => {
+                    lastAssistantAnswerText = answerText;
+                    speakAssistantText(answerText);
+                });
+                card.querySelector('.assistant-item-del-btn').addEventListener('click', async () => {
+                    const cfg = getConfig();
+                    const endpoint = cfg.ASSISTANT_URL || (cfg.API_BASE_URL ? `${cfg.API_BASE_URL}/api/assistant` : 'http://localhost:5000/api/assistant');
+                    try {
+                        await fetch(`${endpoint}/${rec.id}`, { method: 'DELETE' });
+                    } catch (_err) {}
+                    cachedAssistantMessages = null;
+                    renderAssistantHistory();
+                });
+                listEl.appendChild(card);
+            });
+            updateTtsButtons(false, false);
+        } catch (_err) {
+            emptyEl.style.display = 'block';
+        }
+    }
+
+    async function clearAssistantHistory() {
+        stopAssistantSpeech();
+        const cfg = getConfig();
+        const endpoint = cfg.ASSISTANT_URL || (cfg.API_BASE_URL ? `${cfg.API_BASE_URL}/api/assistant` : 'http://localhost:5000/api/assistant');
+        try {
+            await fetch(endpoint, { method: 'DELETE' });
+        } catch (_err) {}
+        cachedAssistantMessages = [];
+        lastAssistantAnswerText = '';
+        renderAssistantHistory({ useCacheOnly: true });
+    }
+
     const exported = {
         validateImageFile,
         switchLanguage,
@@ -2334,6 +2744,14 @@
         requestBrowserGeolocation,
         renderWeatherRiskResult,
         renderSavedWeatherAlerts,
+        startVoiceInput,
+        stopVoiceInput,
+        speakAssistantText,
+        pauseAssistantSpeech,
+        stopAssistantSpeech,
+        sendAssistantQuestion,
+        renderAssistantHistory,
+        clearAssistantHistory,
         renderSystemStatus,
         checkBackendHealth,
         persistPreferences,
@@ -2343,7 +2761,7 @@
         closeMobileMenu,
         openCamera,
         HistoryStore,
-        getState: () => ({ currentLang, lastPredictionResult, lastAnalyzedImageSrc, lastDiseaseResult, lastDiseaseImageSrc, lastAdvisorResult, lastWeatherResult })
+        getState: () => ({ currentLang, lastPredictionResult, lastAnalyzedImageSrc, lastDiseaseResult, lastDiseaseImageSrc, lastAdvisorResult, lastWeatherResult, isListening, lastAssistantAnswerText })
     };
 
     if (typeof window !== 'undefined') {
