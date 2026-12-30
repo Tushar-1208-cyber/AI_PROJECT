@@ -777,3 +777,88 @@ def assess_weather_pest_risk_with_gemini(
         "translations": {"en": en_block, "hi": hi_block},
         "model_type": f"gemini_weather_risk:{model}",
     }
+
+
+def ask_agricultural_assistant_with_gemini(
+    question: str,
+    lang: str = "en",
+    context: Optional[Dict[str, Any]] = None,
+    history: Optional[list] = None,
+    api_key: Optional[str] = None,
+    model_name: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Answer farmer questions about pests, diseases, IPM, or weather risks via Gemini."""
+    clean_q = str(question or "").strip()
+    if not clean_q:
+        raise GeminiServiceError("Please enter or speak a question first.", status_code=400, code="EMPTY_QUESTION")
+
+    safe_ctx = {}
+    if isinstance(context, dict):
+        for k in ("crop", "last_insect", "last_disease", "last_weather_risk", "last_weather_condition"):
+            val = str(context.get(k) or "").strip()
+            if val:
+                safe_ctx[k] = val[:160]
+
+    ctx_lines = [f"- {k}: {v}" for k, v in safe_ctx.items()]
+    hist_lines = []
+    if isinstance(history, list):
+        for item in history[-3:]:
+            if isinstance(item, dict) and item.get("question") and item.get("answer"):
+                hist_lines.append(f"Farmer: {str(item['question'])[:180]}\nAssistant: {str(item['answer'])[:220]}")
+
+    prompt = (
+        "You are AgriPest Voice AI, a helpful, safety-conscious agricultural assistant for farmers.\n"
+        f"Farmer Question: {clean_q}\n"
+        + ("Current AgriPest Session Context (use only if relevant):\n" + "\n".join(ctx_lines) + "\n" if ctx_lines else "")
+        + ("Recent Conversation:\n" + "\n".join(hist_lines) + "\n" if hist_lines else "")
+        + "\nSTRICT AGRICULTURAL SAFETY RULES:\n"
+        "1. Answer clearly, concisely, and practically so it is easy to read and listen to via speech synthesis.\n"
+        "2. Prioritize Integrated Pest Management (IPM), field scouting, and non-chemical prevention.\n"
+        "3. NEVER invent pesticide/fungicide names, chemical dosages, concentrations, mixing ratios, or spray intervals.\n"
+        "4. Direct any chemical control questions to locally government-approved products, official product labels, and local Krishi Vigyan Kendra (KVK) / agricultural extension officers.\n"
+        "5. Never fabricate agricultural facts. If information is insufficient or uncertain, state uncertainty clearly (is_uncertain: true).\n"
+        "6. Do NOT use markdown bullets/asterisks in 'answer' so text-to-speech reads it naturally.\n"
+        "Return ONLY a single valid JSON object with BOTH English ('en') and Hindi ('hi') translations:\n"
+        '{"is_uncertain": false, '
+        '"en": {"answer": "...", "follow_up_tips": ["...", "..."]}, '
+        '"hi": {"answer": "...", "follow_up_tips": ["...", "..."]}}'
+    )
+
+    parsed, model = _post_gemini_json(
+        parts=[{"text": prompt}],
+        api_key=api_key,
+        model_name=model_name,
+        max_output_tokens=1100,
+    )
+
+    is_uncertain = bool(parsed.get("is_uncertain", False))
+
+    def _build_asst_lang(block: Any, fallback_block: Dict[str, Any], lang_key: str) -> Dict[str, Any]:
+        src = block if isinstance(block, dict) else {}
+        is_hi = lang_key == "hi"
+        def_ans = (
+            "इस विषय पर सटीक मार्गदर्शन के लिए कृपया फसल का नाम और लक्षण बताएं, या अपने स्थानीय कृषि विज्ञान केंद्र (KVK) से परामर्श करें।"
+            if is_hi
+            else "Please share the crop name and visible symptoms for better guidance, or consult your local Krishi Vigyan Kendra (KVK) for field-verified advice."
+        )
+        def_tips = (
+            ["फसल और प्रभावित भाग की स्पष्ट फोटो लेकर जांच करें।"]
+            if is_hi
+            else ["Capture a clear close-up photo of the crop or insect for screening."]
+        )
+        return {
+            "answer": str(src.get("answer") or fallback_block.get("answer") or def_ans).strip(),
+            "follow_up_tips": _normalize_advice_list(src.get("follow_up_tips"), fallback_block.get("follow_up_tips") or def_tips),
+        }
+
+    en_block = _build_asst_lang(parsed.get("en"), parsed, "en")
+    hi_block = _build_asst_lang(parsed.get("hi"), en_block, "hi")
+    active = hi_block if lang == "hi" else en_block
+
+    return {
+        "advisory_status": "assistant_reply_ready",
+        "is_uncertain": is_uncertain,
+        **active,
+        "translations": {"en": en_block, "hi": hi_block},
+        "model_type": f"gemini_assistant:{model}",
+    }
