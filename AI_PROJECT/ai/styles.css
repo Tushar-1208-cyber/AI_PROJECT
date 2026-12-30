@@ -1918,3 +1918,119 @@ select:focus-visible {
         grid-template-columns: 1fr;
     }
 }
+
+/* Weather-Based Pest Risk Alerts */
+.weather-section {
+    padding: 4.5rem 0;
+    background: var(--white);
+    scroll-margin-top: 90px;
+}
+
+.weather-controls-card {
+    background: #f8fcf9;
+    border: 1px solid var(--border-color);
+    border-radius: 18px;
+    padding: 1.5rem;
+    margin-bottom: 1.25rem;
+}
+
+.weather-location-row {
+    display: flex;
+    gap: 0.65rem;
+    flex-wrap: wrap;
+}
+
+.weather-text-input {
+    flex: 1 1 200px;
+    padding: 0.7rem 0.9rem;
+    border: 1px solid #cbd5e1;
+    border-radius: 10px;
+    font-size: 0.98rem;
+    background: var(--white);
+    color: var(--text-dark);
+}
+
+.weather-action-row {
+    margin-top: 1rem;
+    display: flex;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+}
+
+.weather-current-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+    gap: 0.85rem;
+    margin: 1.25rem 0;
+}
+
+.weather-stat-box {
+    background: #f8fcf9;
+    border: 1px solid #d1fae5;
+    border-radius: 12px;
+    padding: 0.85rem 1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+}
+
+.weather-stat-box strong {
+    color: var(--primary-green);
+    font-size: 1.08rem;
+}
+
+.weather-forecast-block {
+    margin: 1.25rem 0;
+}
+
+.weather-forecast-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-bottom: 0.75rem;
+}
+
+.weather-forecast-head h4 {
+    color: var(--primary-green);
+    font-size: 1.05rem;
+}
+
+.weather-period-text {
+    font-size: 0.86rem;
+    color: var(--text-grey);
+}
+
+.forecast-grid {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 0.75rem;
+}
+
+.forecast-day-card {
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    padding: 0.75rem;
+    font-size: 0.86rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+}
+
+.forecast-day-card strong {
+    color: var(--text-dark);
+}
+
+.weather-attribution {
+    margin-top: 0.6rem;
+    font-size: 0.8rem;
+    color: var(--text-grey);
+}
+
+@media (max-width: 768px) {
+    .forecast-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
