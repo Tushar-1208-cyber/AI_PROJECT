@@ -54,7 +54,12 @@ function createMockDOM() {
             appendChild(c) { this.children.push(c); return c; },
             scrollIntoView() {},
             querySelector(sel) {
-                if (sel === '.history-view-btn' || sel === '.history-del-btn') {
+                if (
+                    sel === '.history-view-btn' ||
+                    sel === '.history-del-btn' ||
+                    sel === '.saved-advice-view-btn' ||
+                    sel === '.saved-advice-del-btn'
+                ) {
                     return { addEventListener() {} };
                 }
                 return null;
@@ -82,7 +87,15 @@ function createMockDOM() {
         'diseaseSeverityBadge', 'diseaseCropName', 'diseaseCategory',
         'diseaseHealthyStatus', 'diseaseSeverity', 'diseaseSymptoms',
         'diseaseCauses', 'diseaseConfidenceNote', 'diseaseNextSteps',
-        'diseaseCameraBtn', 'diseaseUploadPhotoBtn'
+        'diseaseCameraBtn', 'diseaseUploadPhotoBtn',
+        'getInsectAdviceBtn', 'getDiseaseAdviceBtn', 'regenerateAdviceBtn',
+        'advisorClearBtn', 'advisorEmptyState', 'advisorLoading',
+        'advisorErrorBanner', 'advisorErrorText', 'advisorRetryBtn',
+        'advisorResultsCard', 'advisorTargetLabel', 'advisorCropLabel',
+        'advisorStatusBadge', 'advisorSummary', 'advisorImmediateList',
+        'advisorTreatmentList', 'advisorNaturalList', 'advisorPreventionList',
+        'advisorMonitoringList', 'advisorSafetyList', 'advisorExpertText',
+        'advisorDisclaimer', 'savedAdviceList', 'savedAdviceEmpty'
     ];
     ids.forEach((id) => makeEl(id));
 
@@ -690,4 +703,106 @@ test('Crop Disease Detection: upload, /analyze-disease request, bilingual EN/HI 
     app.resetDiseaseSelectionState();
     assert.equal(elements.get('diseaseResults').style.display, 'none');
     assert.equal(elements.get('diseasePreviewArea').style.display, 'none');
+});
+
+test('AI Treatment & Prevention Advisor: insect/disease context, EN/HI render, and saved advice', async () => {
+    let postedAdviceUrl = '';
+    let postedAdviceBody = null;
+    const advicePayload = {
+        success: true,
+        advice_id: 99,
+        advisory_status: 'ipm_advice_ready',
+        is_uncertain: false,
+        is_healthy: false,
+        target_name: 'Aphid',
+        crop: 'Tomato',
+        severity: 'Yes - Harmful',
+        summary: 'IPM guidance for Aphids.',
+        immediate_actions: ['Inspect leaf undersides.'],
+        treatment_recommendations: ['Use mechanical water spray first.'],
+        natural_methods: ['Protect ladybugs.'],
+        prevention_methods: ['Avoid excess nitrogen.'],
+        monitoring_instructions: ['Check twice weekly.'],
+        safety_precautions: ['Follow official labels.'],
+        when_to_consult_expert: 'Consult KVK if severe.',
+        disclaimer: 'Confirm locally before treatment.',
+        translations: {
+            en: {
+                summary: 'IPM guidance for Aphids.',
+                immediate_actions: ['Inspect leaf undersides.'],
+                treatment_recommendations: ['Use mechanical water spray first.'],
+                natural_methods: ['Protect ladybugs.'],
+                prevention_methods: ['Avoid excess nitrogen.'],
+                monitoring_instructions: ['Check twice weekly.'],
+                safety_precautions: ['Follow official labels.'],
+                when_to_consult_expert: 'Consult KVK if severe.',
+                disclaimer: 'Confirm locally before treatment.'
+            },
+            hi: {
+                summary: 'माहू के लिए IPM सलाह।',
+                immediate_actions: ['पत्तियों के निचले हिस्से की जांच करें।'],
+                treatment_recommendations: ['पहले पानी की धार का उपयोग करें।'],
+                natural_methods: ['लेडीबग को सुरक्षित रखें।'],
+                prevention_methods: ['अत्यधिक नाइट्रोजन से बचें।'],
+                monitoring_instructions: ['सप्ताह में दो बार जांच करें।'],
+                safety_precautions: ['आधिकारिक लेबल का पालन करें।'],
+                when_to_consult_expert: 'गंभीर होने पर KVK से पूछें।',
+                disclaimer: 'उपचार से पहले स्थानीय पुष्टि करें।'
+            }
+        }
+    };
+
+    const { app, elements } = loadAppWithMocks(async (url, opts = {}) => {
+        if (url.endsWith('/api/treatment-advice') && opts.method === 'POST') {
+            postedAdviceUrl = url;
+            postedAdviceBody = JSON.parse(opts.body);
+            return { ok: true, status: 200, json: async () => advicePayload };
+        }
+        if (url.endsWith('/api/treatment-advice')) {
+            return {
+                ok: true,
+                json: async () => ({
+                    success: true,
+                    advice_list: [
+                        { id: 99, source_type: 'insect', target_name: 'Aphid', crop: 'Tomato', timestamp: 1700000000000, advice: advicePayload }
+                    ]
+                })
+            };
+        }
+        return { ok: true, json: async () => ({ success: true }) };
+    });
+
+    elements.get('cropSelect').value = 'Tomato';
+    app.renderPredictionResult({
+        record_id: 12,
+        is_insect: true,
+        is_uncertain: false,
+        name: 'Aphid',
+        harmful: 'Yes - Harmful',
+        description: 'Small sap-sucking pest',
+        recommendation: 'Encourage natural predators'
+    }, 'data:image/png;base64,ZmFrZQ==');
+
+    const ctx = app.buildAdvisorContextFromInsect();
+    assert.equal(ctx.source_type, 'insect');
+    assert.equal(ctx.identification_id, 12);
+    assert.equal(ctx.crop, 'Tomato');
+
+    await app.requestTreatmentAdvice(ctx);
+    assert.ok(postedAdviceUrl.endsWith('/api/treatment-advice'));
+    assert.equal(postedAdviceBody.target_name, 'Aphid');
+    assert.equal(elements.get('advisorResultsCard').style.display, 'block');
+    assert.equal(elements.get('advisorSummary').textContent, 'IPM guidance for Aphids.');
+    assert.equal(elements.get('advisorImmediateList').children.length, 1);
+
+    app.switchLanguage('hi', false, false);
+    assert.equal(elements.get('advisorSummary').textContent, 'माहू के लिए IPM सलाह।');
+    assert.equal(elements.get('advisorExpertText').textContent, 'गंभीर होने पर KVK से पूछें।');
+
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(elements.get('savedAdviceList').children.length, 1);
+
+    app.resetAdvisorState();
+    assert.equal(elements.get('advisorResultsCard').style.display, 'none');
+    assert.equal(elements.get('advisorEmptyState').style.display, 'block');
 });
