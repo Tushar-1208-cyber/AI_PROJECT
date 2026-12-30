@@ -144,10 +144,32 @@ def _migrate_v3(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_v4(conn: sqlite3.Connection) -> None:
+    """Add assistant_messages table for Voice-Based AI Assistant conversation history."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS assistant_messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            question TEXT NOT NULL,
+            answer TEXT NOT NULL,
+            lang TEXT DEFAULT 'en',
+            context_summary TEXT DEFAULT '',
+            payload_json TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_assistant_messages_created_at
+            ON assistant_messages(created_at DESC);
+        """
+    )
+
+
 MIGRATIONS: List[Tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "initial_persistent_schema", _migrate_v1),
     (2, "treatment_advice_schema", _migrate_v2),
     (3, "weather_alerts_schema", _migrate_v3),
+    (4, "assistant_messages_schema", _migrate_v4),
 ]
 
 
@@ -179,6 +201,7 @@ class _PgConnWrapper:
                 "INSERT INTO identifications" in pg_sql
                 or "INSERT INTO treatment_advice" in pg_sql
                 or "INSERT INTO weather_alerts" in pg_sql
+                or "INSERT INTO assistant_messages" in pg_sql
             )
             and "RETURNING" not in pg_sql.upper()
         )
@@ -335,6 +358,23 @@ class PersistentStore:
                     )
                     conn.execute(
                         "CREATE INDEX IF NOT EXISTS idx_weather_alerts_created_at ON weather_alerts(created_at DESC)"
+                    )
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS assistant_messages (
+                            id SERIAL PRIMARY KEY,
+                            question TEXT NOT NULL,
+                            answer TEXT NOT NULL,
+                            lang TEXT DEFAULT 'en',
+                            context_summary TEXT DEFAULT '',
+                            payload_json TEXT NOT NULL,
+                            created_at BIGINT NOT NULL,
+                            updated_at TEXT NOT NULL
+                        )
+                        """
+                    )
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_assistant_messages_created_at ON assistant_messages(created_at DESC)"
                     )
                 return
             except Exception as exc:
@@ -858,8 +898,81 @@ class PersistentStore:
         except Exception as exc:
             raise StorageError(f"Failed to delete weather alert: {exc}") from exc
 
+    def _assistant_row_to_dict(self, row: Any) -> Dict[str, Any]:
+        payload = json.loads(row["payload_json"])
+        return {
+            "id": row["id"],
+            "question": row["question"],
+            "answer": row["answer"],
+            "lang": row["lang"],
+            "context_summary": row["context_summary"],
+            "timestamp": row["created_at"],
+            "payload": payload,
+        }
+
+    def save_assistant_message(
+        self,
+        question: str,
+        payload: Dict[str, Any],
+        lang: str = "en",
+        context_summary: str = "",
+    ) -> Dict[str, Any]:
+        now = _utc_now_iso()
+        ts_ms = int(time.time() * 1000)
+        try:
+            with self._connection() as conn:
+                cur = conn.execute(
+                    """
+                    INSERT INTO assistant_messages (
+                        question, answer, lang, context_summary, payload_json, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(question).strip(),
+                        str(payload.get("answer") or "").strip(),
+                        "hi" if lang == "hi" else "en",
+                        str(context_summary or "").strip(),
+                        json.dumps(payload),
+                        ts_ms,
+                        now,
+                    ),
+                )
+                row = conn.execute("SELECT * FROM assistant_messages WHERE id = ?", (cur.lastrowid,)).fetchone()
+                return self._assistant_row_to_dict(row)
+        except Exception as exc:
+            if isinstance(exc, StorageError):
+                raise
+            raise StorageError(f"Failed to save assistant message: {exc}") from exc
+
+    def list_assistant_messages(self, limit: int = 50) -> List[Dict[str, Any]]:
+        try:
+            with self._connection() as conn:
+                rows = conn.execute(
+                    "SELECT * FROM assistant_messages ORDER BY created_at ASC LIMIT ?",
+                    (max(1, min(limit, 500)),),
+                ).fetchall()
+                return [self._assistant_row_to_dict(r) for r in rows]
+        except Exception as exc:
+            raise StorageError(f"Failed to list assistant messages: {exc}") from exc
+
+    def delete_assistant_message(self, msg_id: int) -> bool:
+        try:
+            with self._connection() as conn:
+                cur = conn.execute("DELETE FROM assistant_messages WHERE id = ?", (msg_id,))
+                return cur.rowcount > 0
+        except Exception as exc:
+            raise StorageError(f"Failed to delete assistant message: {exc}") from exc
+
+    def clear_assistant_messages(self) -> int:
+        try:
+            with self._connection() as conn:
+                cur = conn.execute("DELETE FROM assistant_messages")
+                return cur.rowcount
+        except Exception as exc:
+            raise StorageError(f"Failed to clear assistant messages: {exc}") from exc
+
     def export_all(self) -> Dict[str, Any]:
-        """Export preferences, identification records, saved treatment advice, and weather alerts (no secrets)."""
+        """Export preferences, identification records, saved treatment advice, weather alerts, and assistant messages."""
         return {
             "schema_version": MIGRATIONS[-1][0],
             "exported_at": _utc_now_iso(),
@@ -867,6 +980,7 @@ class PersistentStore:
             "identifications": self.list_identifications(limit=1000),
             "treatment_advice": self.list_treatment_advice(limit=1000),
             "weather_alerts": self.list_weather_alerts(limit=500),
+            "assistant_messages": self.list_assistant_messages(limit=500),
         }
 
     def export_zip_bytes(self) -> bytes:
