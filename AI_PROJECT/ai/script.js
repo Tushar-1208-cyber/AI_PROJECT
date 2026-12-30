@@ -26,6 +26,8 @@
     let activeAdvisorController = null;
     let activeWeatherController = null;
     let activeAssistantController = null;
+    let deferredInstallPrompt = null;
+    let isSyncingQueue = false;
     let listenersBound = false;
     let cachedHistoryItems = null;
     let preferenceSaveSeq = 0;
@@ -110,7 +112,16 @@
             assistantStatusListening: 'Listening...',
             assistantStatusProcessing: 'Processing...',
             assistantStatusSpeaking: 'Speaking...',
-            assistantConfirmClear: 'Clear all assistant conversation history?'
+            assistantConfirmClear: 'Clear all assistant conversation history?',
+            offlineLiveAiUnavailable: 'You are offline. Live AI analysis requires internet connectivity, but your saved records remain viewable below.',
+            offlineQueuedAdvice: 'You are offline. Treatment advice request queued and will sync automatically when internet returns.',
+            offlineQueuedWeather: 'You are offline. Weather risk request queued and will sync automatically when internet returns.',
+            offlineQueuedAssistant: 'You are offline. Your question was queued and will be sent automatically when internet returns.',
+            offlineQueuePendingLabel: 'pending',
+            offlineSyncing: 'Syncing queued actions...',
+            offlineSyncSuccess: 'Queued actions synced successfully.',
+            offlineSyncPartialFail: 'Some queued actions failed to sync. Click Sync Now to retry.',
+            offlineSwUpdated: 'AgriPest offline cache updated for the latest version.'
         },
         hi: {
             title: 'AgriPest - किसानों के लिए AI-संचालित कीट पहचान',
@@ -168,7 +179,16 @@
             assistantStatusListening: 'सुन रहे हैं...',
             assistantStatusProcessing: 'प्रोसेस हो रहा है...',
             assistantStatusSpeaking: 'बोल रहे हैं...',
-            assistantConfirmClear: 'क्या आप सहायक बातचीत का पूरा इतिहास साफ़ करना चाहते हैं?'
+            assistantConfirmClear: 'क्या आप सहायक बातचीत का पूरा इतिहास साफ़ करना चाहते हैं?',
+            offlineLiveAiUnavailable: 'आप अभी ऑफ़लाइन हैं। लाइव AI विश्लेषण के लिए इंटरनेट आवश्यक है, लेकिन आप पहले से सहेजे गए रिकॉर्ड नीचे देख सकते हैं।',
+            offlineQueuedAdvice: 'आप ऑफ़लाइन हैं। उपचार सलाह अनुरोध कतार (Queue) में सहेजा गया है और इंटरनेट आने पर सिंक होगा।',
+            offlineQueuedWeather: 'आप ऑफ़लाइन हैं। मौसम जोखिम अनुरोध कतार (Queue) में सहेजा गया है और इंटरनेट आने पर सिंक होगा।',
+            offlineQueuedAssistant: 'आप ऑफ़लाइन हैं। आपका प्रश्न कतार में सहेजा गया है और इंटरनेट आने पर स्वतः भेजा जाएगा।',
+            offlineQueuePendingLabel: 'लंबित',
+            offlineSyncing: 'कतारबद्ध कार्य सिंक हो रहे हैं...',
+            offlineSyncSuccess: 'कतारबद्ध कार्य सफलतापूर्वक सिंक हो गए।',
+            offlineSyncPartialFail: 'कुछ कार्य सिंक नहीं हो सके। पुनः प्रयास के लिए अभी सिंक करें दबाएं।',
+            offlineSwUpdated: 'नए संस्करण के लिए AgriPest ऑफ़लाइन कैश अपडेट हो गया है।'
         }
     };
 
@@ -199,11 +219,11 @@
         return { valid: true, errorKey: null };
     }
 
-    // IndexedDB Prediction History Wrapper
+    // IndexedDB Prediction History Wrapper (v2 preserves existing predictions and adds offline stores)
     const HistoryStore = {
         DB_NAME: 'AgriPestDB',
         STORE_NAME: 'predictions',
-        DB_VERSION: 1,
+        DB_VERSION: 2,
 
         open() {
             return new Promise((resolve, reject) => {
@@ -217,6 +237,15 @@
                     if (!db.objectStoreNames.contains(this.STORE_NAME)) {
                         const store = db.createObjectStore(this.STORE_NAME, { keyPath: 'id', autoIncrement: true });
                         store.createIndex('timestamp', 'timestamp', { unique: false });
+                    }
+                    ['saved_advice', 'saved_weather', 'saved_assistant'].forEach((name) => {
+                        if (!db.objectStoreNames.contains(name)) {
+                            db.createObjectStore(name, { keyPath: 'id' });
+                        }
+                    });
+                    if (!db.objectStoreNames.contains('offline_queue')) {
+                        const qStore = db.createObjectStore('offline_queue', { keyPath: 'id', autoIncrement: true });
+                        qStore.createIndex('dedup_key', 'dedup_key', { unique: false });
                     }
                 };
                 req.onsuccess = () => resolve(req.result);
@@ -322,6 +351,237 @@
     };
 
     const PREFS_STORAGE_KEY = 'agripest_preferences_v1';
+
+    const OfflineCache = {
+        async putAll(storeName, items) {
+            const safeItems = Array.isArray(items) ? items : [];
+            try {
+                if (typeof localStorage !== 'undefined') {
+                    localStorage.setItem(`agripest_cache_${storeName}`, JSON.stringify(safeItems));
+                }
+            } catch (_err) {}
+            try {
+                const db = await HistoryStore.open();
+                if (!db.objectStoreNames || !db.objectStoreNames.contains(storeName)) {
+                    db.close && db.close();
+                    return;
+                }
+                await new Promise((resolve, reject) => {
+                    const tx = db.transaction(storeName, 'readwrite');
+                    const store = tx.objectStore(storeName);
+                    store.clear();
+                    safeItems.forEach((item) => {
+                        if (item && item.id !== undefined) store.put(item);
+                    });
+                    tx.oncomplete = () => { db.close && db.close(); resolve(); };
+                    tx.onerror = () => reject(tx.error);
+                });
+            } catch (_err) {}
+        },
+
+        async getAll(storeName) {
+            try {
+                const db = await HistoryStore.open();
+                if (db.objectStoreNames && db.objectStoreNames.contains(storeName)) {
+                    const rows = await new Promise((resolve, reject) => {
+                        const tx = db.transaction(storeName, 'readonly');
+                        const req = tx.objectStore(storeName).getAll();
+                        tx.oncomplete = () => db.close && db.close();
+                        req.onsuccess = () => resolve(req.result || []);
+                        req.onerror = () => reject(req.error);
+                    });
+                    if (rows.length > 0) return rows;
+                } else {
+                    db.close && db.close();
+                }
+            } catch (_err) {}
+            try {
+                if (typeof localStorage !== 'undefined') {
+                    const raw = localStorage.getItem(`agripest_cache_${storeName}`);
+                    if (raw) {
+                        const parsed = JSON.parse(raw);
+                        if (Array.isArray(parsed)) return parsed;
+                    }
+                }
+            } catch (_err) {}
+            return [];
+        }
+    };
+
+    const OFFLINE_QUEUE_KEY = 'agripest_offline_queue_v1';
+    const OfflineQueue = {
+        _loadFallback() {
+            try {
+                if (typeof localStorage !== 'undefined') {
+                    const raw = localStorage.getItem(OFFLINE_QUEUE_KEY);
+                    const parsed = raw ? JSON.parse(raw) : [];
+                    return Array.isArray(parsed) ? parsed : [];
+                }
+            } catch (_err) {}
+            return [];
+        },
+        _saveFallback(items) {
+            try {
+                if (typeof localStorage !== 'undefined') {
+                    localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(items));
+                }
+            } catch (_err) {}
+        },
+        async list() {
+            return this._loadFallback();
+        },
+        async enqueue(action) {
+            if (!action || !action.endpoint || !action.dedup_key) return { queued: false, duplicate: false };
+            const items = this._loadFallback();
+            if (items.some((it) => it.dedup_key === action.dedup_key && it.status !== 'synced')) {
+                return { queued: false, duplicate: true };
+            }
+            const entry = {
+                id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                dedup_key: String(action.dedup_key),
+                action_type: String(action.action_type || 'request'),
+                endpoint: String(action.endpoint),
+                method: String(action.method || 'POST'),
+                body: action.body || {},
+                status: 'pending',
+                last_error: '',
+                created_at: Date.now()
+            };
+            items.push(entry);
+            this._saveFallback(items);
+            return { queued: true, duplicate: false, item: entry };
+        },
+        async remove(id) {
+            const items = this._loadFallback().filter((it) => it.id !== id);
+            this._saveFallback(items);
+        },
+        async markFailed(id, errMsg) {
+            const items = this._loadFallback().map((it) =>
+                it.id === id ? { ...it, status: 'failed', last_error: String(errMsg || 'Sync failed') } : it
+            );
+            this._saveFallback(items);
+        },
+        async clear() {
+            this._saveFallback([]);
+        }
+    };
+
+    function isAppOffline() {
+        return typeof navigator !== 'undefined' && navigator.onLine === false;
+    }
+
+    function showOfflineQueueBanner(message, isError = false) {
+        const banner = document.getElementById('offlineQueueBanner');
+        if (!banner) return;
+        if (!message) {
+            banner.style.display = 'none';
+            return;
+        }
+        banner.className = `system-status-banner ${isError ? 'offline' : 'info'}`;
+        banner.textContent = message;
+        banner.style.display = 'block';
+    }
+
+    async function updateNetworkStatusUI() {
+        const offline = isAppOffline();
+        const badge = document.getElementById('networkStatusBadge');
+        const note = document.getElementById('offlineFeatureNote');
+        const qCountEl = document.getElementById('offlineQueueCount');
+        const syncBtn = document.getElementById('syncQueueBtn');
+
+        if (badge) {
+            badge.className = `network-pill ${offline ? 'offline' : 'online'}`;
+            badge.textContent = offline
+                ? (currentLang === 'hi' ? 'ऑफ़लाइन' : 'Offline')
+                : (currentLang === 'hi' ? 'ऑनलाइन' : 'Online');
+        }
+        if (note) {
+            note.style.display = offline ? 'inline' : 'none';
+        }
+        const pending = await OfflineQueue.list();
+        if (qCountEl) {
+            if (pending.length > 0) {
+                qCountEl.textContent = `${pending.length} ${t('offlineQueuePendingLabel')}`;
+                qCountEl.style.display = 'inline-block';
+            } else {
+                qCountEl.style.display = 'none';
+            }
+        }
+        if (syncBtn) {
+            syncBtn.style.display = (!offline && pending.length > 0) ? 'inline-block' : 'none';
+        }
+    }
+
+    async function processOfflineQueue() {
+        if (isAppOffline() || isSyncingQueue || typeof fetch !== 'function') return { synced: 0, failed: 0 };
+        const pending = await OfflineQueue.list();
+        if (!pending.length) {
+            await updateNetworkStatusUI();
+            return { synced: 0, failed: 0 };
+        }
+
+        isSyncingQueue = true;
+        showOfflineQueueBanner(t('offlineSyncing'), false);
+        let synced = 0;
+        let failed = 0;
+
+        try {
+            for (const item of pending) {
+                try {
+                    const resp = await fetch(item.endpoint, {
+                        method: item.method || 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(item.body || {})
+                    });
+                    if (!resp.ok) {
+                        throw new Error(`HTTP ${resp.status}`);
+                    }
+                    await OfflineQueue.remove(item.id);
+                    synced += 1;
+                } catch (err) {
+                    failed += 1;
+                    await OfflineQueue.markFailed(item.id, err && err.message ? err.message : 'Sync failed');
+                }
+            }
+            if (synced > 0) {
+                renderSavedAdviceList();
+                renderSavedWeatherAlerts();
+                renderAssistantHistory();
+            }
+            if (failed > 0) {
+                showOfflineQueueBanner(t('offlineSyncPartialFail'), true);
+            } else if (synced > 0) {
+                showOfflineQueueBanner(`${t('offlineSyncSuccess')} (${synced})`, false);
+            }
+        } finally {
+            isSyncingQueue = false;
+            await updateNetworkStatusUI();
+        }
+        return { synced, failed };
+    }
+
+    function registerServiceWorker() {
+        if (typeof navigator === 'undefined' || !navigator.serviceWorker || typeof navigator.serviceWorker.register !== 'function') {
+            return Promise.resolve(null);
+        }
+        return navigator.serviceWorker.register('./sw.js')
+            .then((reg) => {
+                if (reg && typeof reg.addEventListener === 'function') {
+                    reg.addEventListener('updatefound', () => {
+                        const newWorker = reg.installing;
+                        if (newWorker && typeof newWorker.addEventListener === 'function') {
+                            newWorker.addEventListener('statechange', () => {
+                                if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
+                                    showOfflineQueueBanner(t('offlineSwUpdated'), false);
+                                }
+                            });
+                        }
+                    });
+                }
+                return reg;
+            })
+            .catch(() => null);
+    }
 
     function saveLocalPreferences(prefs) {
         try {
@@ -490,6 +750,7 @@
         if (!isListening) {
             setAssistantStatus('assistantStatusReady', 'beneficial');
         }
+        updateNetworkStatusUI();
 
         const previewImg = document.getElementById('previewImage');
         if (previewImg) previewImg.setAttribute('alt', t('previewAlt'));
@@ -1311,6 +1572,10 @@
             showInlineError(t('noImage'));
             return;
         }
+        if (isAppOffline()) {
+            showInlineError(t('offlineLiveAiUnavailable'));
+            return;
+        }
 
         if (activeAnalysisController) {
             activeAnalysisController.abort();
@@ -1391,6 +1656,10 @@
 
         if (!previewImage || !previewImage.src) {
             showDiseaseError(t('noImage'));
+            return;
+        }
+        if (isAppOffline()) {
+            showDiseaseError(t('offlineLiveAiUnavailable'));
             return;
         }
 
@@ -1819,6 +2088,36 @@
         if (assistantStopBtn) assistantStopBtn.addEventListener('click', stopAssistantSpeech);
         const clearAssistantBtn = document.getElementById('clearAssistantBtn');
         if (clearAssistantBtn) clearAssistantBtn.addEventListener('click', clearAssistantHistory);
+
+        const syncQueueBtn = document.getElementById('syncQueueBtn');
+        if (syncQueueBtn) syncQueueBtn.addEventListener('click', processOfflineQueue);
+
+        const installAppBtn = document.getElementById('installAppBtn');
+        if (installAppBtn) {
+            installAppBtn.addEventListener('click', async () => {
+                if (!deferredInstallPrompt) return;
+                deferredInstallPrompt.prompt();
+                await deferredInstallPrompt.userChoice.catch(() => {});
+                deferredInstallPrompt = null;
+                installAppBtn.style.display = 'none';
+            });
+        }
+
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+            window.addEventListener('online', () => {
+                updateNetworkStatusUI();
+                processOfflineQueue();
+            });
+            window.addEventListener('offline', () => {
+                updateNetworkStatusUI();
+            });
+            window.addEventListener('beforeinstallprompt', (e) => {
+                e.preventDefault();
+                deferredInstallPrompt = e;
+                const btn = document.getElementById('installAppBtn');
+                if (btn) btn.style.display = 'inline-block';
+            });
+        }
     }
 
     function openMobileMenu() {
@@ -1857,6 +2156,8 @@
             renderSavedAdviceList();
             renderSavedWeatherAlerts();
             renderAssistantHistory();
+            updateNetworkStatusUI();
+            registerServiceWorker();
             checkBackendHealth();
         });
     }
@@ -2009,6 +2310,20 @@
         }
         lastAdvisorContext = context;
         hideAdvisorError();
+        if (isAppOffline()) {
+            const cfg = getConfig();
+            const endpoint = cfg.TREATMENT_ADVICE_URL || (cfg.API_BASE_URL ? `${cfg.API_BASE_URL}/api/treatment-advice` : 'http://localhost:5000/api/treatment-advice');
+            await OfflineQueue.enqueue({
+                action_type: 'treatment_advice',
+                dedup_key: `advice:${context.source_type}:${context.target_name}:${context.crop || ''}`,
+                endpoint,
+                method: 'POST',
+                body: { ...context, lang: currentLang }
+            });
+            await updateNetworkStatusUI();
+            showAdvisorError(t('offlineQueuedAdvice'));
+            return { queued: true };
+        }
         const loading = document.getElementById('advisorLoading');
         const advisorSec = document.getElementById('advisor');
         if (loading) loading.style.display = 'block';
@@ -2065,11 +2380,18 @@
                 const cfg = getConfig();
                 const endpoint = cfg.TREATMENT_ADVICE_URL || (cfg.API_BASE_URL ? `${cfg.API_BASE_URL}/api/treatment-advice` : 'http://localhost:5000/api/treatment-advice');
                 if (typeof fetch !== 'function') {
-                    items = [];
+                    items = await OfflineCache.getAll('saved_advice');
+                } else if (isAppOffline()) {
+                    items = await OfflineCache.getAll('saved_advice');
                 } else {
-                    const resp = await fetch(endpoint);
-                    const data = resp.ok ? await resp.json() : {};
-                    items = Array.isArray(data.advice_list) ? data.advice_list : [];
+                    try {
+                        const resp = await fetch(endpoint);
+                        const data = resp.ok ? await resp.json() : {};
+                        items = Array.isArray(data.advice_list) ? data.advice_list : [];
+                        await OfflineCache.putAll('saved_advice', items);
+                    } catch (_netErr) {
+                        items = await OfflineCache.getAll('saved_advice');
+                    }
                 }
                 cachedSavedAdvice = items;
             }
@@ -2263,6 +2585,27 @@
             showWeatherError(t('weatherMissingLocation'));
             return null;
         }
+        if (isAppOffline()) {
+            const cfg = getConfig();
+            const endpoint = cfg.WEATHER_RISK_URL || (cfg.API_BASE_URL ? `${cfg.API_BASE_URL}/api/weather-risk` : 'http://localhost:5000/api/weather-risk');
+            const body = { crop, lang: currentLang };
+            if (lastWeatherCoords) {
+                body.latitude = lastWeatherCoords.latitude;
+                body.longitude = lastWeatherCoords.longitude;
+            } else {
+                body.location = locationText;
+            }
+            await OfflineQueue.enqueue({
+                action_type: 'weather_risk',
+                dedup_key: `weather:${(locationText || 'gps').toLowerCase()}:${crop}`,
+                endpoint,
+                method: 'POST',
+                body
+            });
+            await updateNetworkStatusUI();
+            showWeatherError(t('offlineQueuedWeather'));
+            return { queued: true };
+        }
 
         const loading = document.getElementById('weatherLoading');
         if (loading) {
@@ -2324,11 +2667,18 @@
                 const cfg = getConfig();
                 const endpoint = cfg.WEATHER_RISK_URL || (cfg.API_BASE_URL ? `${cfg.API_BASE_URL}/api/weather-risk` : 'http://localhost:5000/api/weather-risk');
                 if (typeof fetch !== 'function') {
-                    items = [];
+                    items = await OfflineCache.getAll('saved_weather');
+                } else if (isAppOffline()) {
+                    items = await OfflineCache.getAll('saved_weather');
                 } else {
-                    const resp = await fetch(endpoint);
-                    const data = resp.ok ? await resp.json() : {};
-                    items = Array.isArray(data.alerts) ? data.alerts : [];
+                    try {
+                        const resp = await fetch(endpoint);
+                        const data = resp.ok ? await resp.json() : {};
+                        items = Array.isArray(data.alerts) ? data.alerts : [];
+                        await OfflineCache.putAll('saved_weather', items);
+                    } catch (_netErr) {
+                        items = await OfflineCache.getAll('saved_weather');
+                    }
                 }
                 cachedWeatherAlerts = items;
             }
@@ -2577,6 +2927,21 @@
             showAssistantError(t('assistantEmptyQuestion'));
             return null;
         }
+        if (isAppOffline()) {
+            const cfg = getConfig();
+            const endpoint = cfg.ASSISTANT_URL || (cfg.API_BASE_URL ? `${cfg.API_BASE_URL}/api/assistant` : 'http://localhost:5000/api/assistant');
+            await OfflineQueue.enqueue({
+                action_type: 'assistant_question',
+                dedup_key: `assistant:${question.toLowerCase()}`,
+                endpoint,
+                method: 'POST',
+                body: { question, lang: currentLang, context: gatherSafeAssistantContext() }
+            });
+            if (input) input.value = '';
+            await updateNetworkStatusUI();
+            showAssistantError(t('offlineQueuedAssistant'));
+            return { queued: true };
+        }
 
         if (activeAssistantController) activeAssistantController.abort();
         activeAssistantController = new AbortController();
@@ -2647,11 +3012,18 @@
                 const cfg = getConfig();
                 const endpoint = cfg.ASSISTANT_URL || (cfg.API_BASE_URL ? `${cfg.API_BASE_URL}/api/assistant` : 'http://localhost:5000/api/assistant');
                 if (typeof fetch !== 'function') {
-                    items = [];
+                    items = await OfflineCache.getAll('saved_assistant');
+                } else if (isAppOffline()) {
+                    items = await OfflineCache.getAll('saved_assistant');
                 } else {
-                    const resp = await fetch(endpoint);
-                    const data = resp.ok ? await resp.json() : {};
-                    items = Array.isArray(data.messages) ? data.messages : [];
+                    try {
+                        const resp = await fetch(endpoint);
+                        const data = resp.ok ? await resp.json() : {};
+                        items = Array.isArray(data.messages) ? data.messages : [];
+                        await OfflineCache.putAll('saved_assistant', items);
+                    } catch (_netErr) {
+                        items = await OfflineCache.getAll('saved_assistant');
+                    }
                 }
                 cachedAssistantMessages = items;
             }
@@ -2752,6 +3124,12 @@
         sendAssistantQuestion,
         renderAssistantHistory,
         clearAssistantHistory,
+        isAppOffline,
+        updateNetworkStatusUI,
+        OfflineCache,
+        OfflineQueue,
+        processOfflineQueue,
+        registerServiceWorker,
         renderSystemStatus,
         checkBackendHealth,
         persistPreferences,
