@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#1E4D2B">
+    <title>AgriPest - Offline Mode</title>
+    <style>
+        body {
+            margin: 0;
+            font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+            background: #f6fbf7;
+            color: #1f2937;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            padding: 1.5rem;
+        }
+        .offline-card {
+            max-width: 520px;
+            background: #ffffff;
+            border: 1px solid #d1fae5;
+            border-radius: 20px;
+            padding: 2rem;
+            box-shadow: 0 12px 30px rgba(30, 77, 43, 0.1);
+            text-align: center;
+        }
+        .badge {
+            display: inline-block;
+            background: #fef3c7;
+            color: #92400e;
+            font-weight: 700;
+            font-size: 0.85rem;
+            padding: 0.3rem 0.85rem;
+            border-radius: 999px;
+            margin-bottom: 1rem;
+        }
+        h1 {
+            color: #1E4D2B;
+            margin: 0 0 0.75rem;
+            font-size: 1.6rem;
+        }
+        p {
+            line-height: 1.6;
+            color: #4b5563;
+            margin: 0.5rem 0;
+        }
+        .actions {
+            display: flex;
+            gap: 0.75rem;
+            justify-content: center;
+            flex-wrap: wrap;
+            margin-top: 1.5rem;
+        }
+        a, button {
+            padding: 0.75rem 1.25rem;
+            border-radius: 10px;
+            font-weight: 600;
+            text-decoration: none;
+            cursor: pointer;
+            border: none;
+            font-size: 0.95rem;
+        }
+        .btn-primary {
+            background: #1E4D2B;
+            color: #ffffff;
+        }
+        .btn-secondary {
+            background: #ecfdf5;
+            color: #065f46;
+            border: 1px solid #a7f3d0;
+        }
+    </style>
+</head>
+<body>
+    <main class="offline-card">
+        <span class="badge">Offline Mode · ऑफ़लाइन मोड</span>
+        <h1>You are currently offline</h1>
+        <p>Live AI insect identification, crop disease analysis, treatment generation, weather updates, and voice AI responses require an internet connection.</p>
+        <p>आप अभी ऑफ़लाइन हैं। लाइव AI पहचान और मौसम अपडेट के लिए इंटरनेट आवश्यक है, लेकिन आप पहले से सहेजा गया डेटा देख सकते हैं।</p>
+        <div class="actions">
+            <a href="./index.html" class="btn-primary">Open Saved Dashboard</a>
+            <button type="button" class="btn-secondary" onclick="window.location.reload()">Retry Connection</button>
+        </div>
+    </main>
+</body>
+</html>
