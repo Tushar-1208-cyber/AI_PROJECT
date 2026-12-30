@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title data-en="AgriPest - AI-Powered Pest Detection for Farmers" data-hi="AgriPest - किसानों के लिए AI-संचालित कीट पहचान">AgriPest - AI-Powered Pest Detection for Farmers</title>
-    <link rel="stylesheet" href="styles.css?v=10">
+    <link rel="stylesheet" href="styles.css?v=11">
 </head>
 <body>
     <header class="header">
@@ -27,6 +27,7 @@
                 <ul>
                     <li><a href="#home" data-en="Home" data-hi="होम">Home</a></li>
                     <li><a href="#identify" data-en="Identify" data-hi="पहचानें">Identify</a></li>
+                    <li><a href="#disease" data-en="Disease Check" data-hi="रोग जांच">Disease Check</a></li>
                     <li><a href="#gallery" data-en="Gallery" data-hi="गैलरी">Gallery</a></li>
                     <li><a href="#about" data-en="About" data-hi="के बारे में">About</a></li>
                     <li class="mobile-only-cta"><button type="button" class="btn-primary start-btn" data-en="Start Identifying →" data-hi="पहचान शुरू करें →">Start Identifying →</button></li>
@@ -370,6 +371,119 @@
             </div>
         </section>
 
+        <!-- Crop Disease Detection Section -->
+        <section id="disease" class="identify-section disease-section">
+            <div class="container">
+                <h2 class="section-title" data-en="AI Crop Disease Detection" data-hi="AI फसल रोग पहचान">AI Crop Disease Detection</h2>
+                <p class="section-subtitle" data-en="Upload or capture a crop/leaf photo to screen for common plant diseases (Tomato, Potato, Rice, Wheat, Maize, Cotton, Chilli)." data-hi="सामान्य फसल रोगों (टमाटर, आलू, धान, गेहूं, मक्का, कपास, मिर्च) की जांच के लिए फसल या पत्ती की फोटो अपलोड या कैप्चर करें।">Upload or capture a crop/leaf photo to screen for common plant diseases (Tomato, Potato, Rice, Wheat, Maize, Cotton, Chilli).</p>
+                <div class="upload-card">
+                    <h3 data-en="Capture or Upload Crop / Leaf Photo" data-hi="फसल या पत्ती की फोटो कैप्चर या अपलोड करें">Capture or Upload Crop / Leaf Photo</h3>
+                    <p data-en="Use a well-lit close-up of affected leaves, stems, or fruits for preliminary disease screening." data-hi="प्रारंभिक रोग जांच के लिए प्रभावित पत्तियों, तने या फल की स्पष्ट रोशनी में नजदीकी फोटो लें।">Use a well-lit close-up of affected leaves, stems, or fruits for preliminary disease screening.</p>
+                    <div class="crop-context-grid">
+                        <div class="context-field">
+                            <label for="diseaseCropSelect" data-en="Crop Type (Recommended)" data-hi="फसल का प्रकार (अनुशंसित)">Crop Type (Recommended)</label>
+                            <select id="diseaseCropSelect" aria-label="Select crop for disease detection">
+                                <option value="" data-en="Auto-Detect / General Crop" data-hi="स्वतः पहचान / सामान्य फसल">Auto-Detect / General Crop</option>
+                                <option value="Tomato" data-en="Tomato" data-hi="टमाटर">Tomato</option>
+                                <option value="Potato" data-en="Potato" data-hi="आलू">Potato</option>
+                                <option value="Rice" data-en="Rice" data-hi="धान">Rice</option>
+                                <option value="Wheat" data-en="Wheat" data-hi="गेहूं">Wheat</option>
+                                <option value="Maize" data-en="Maize" data-hi="मक्का">Maize</option>
+                                <option value="Cotton" data-en="Cotton" data-hi="कपास">Cotton</option>
+                                <option value="Chilli" data-en="Chilli" data-hi="मिर्च">Chilli</option>
+                            </select>
+                        </div>
+                        <div class="context-field">
+                            <label for="diseasePartSelect" data-en="Affected Part (Optional)" data-hi="प्रभावित भाग (वैकल्पिक)">Affected Part (Optional)</label>
+                            <select id="diseasePartSelect" aria-label="Select affected plant part for disease detection">
+                                <option value="" data-en="Not Specified" data-hi="निर्दिष्ट नहीं">Not Specified</option>
+                                <option value="Leaves" data-en="Leaves" data-hi="पत्तियाँ">Leaves</option>
+                                <option value="Stem" data-en="Stem" data-hi="तना">Stem</option>
+                                <option value="Fruit/Pod" data-en="Fruit / Pod" data-hi="फल / फली">Fruit / Pod</option>
+                                <option value="Roots" data-en="Roots" data-hi="जड़ें">Roots</option>
+                                <option value="Flowers" data-en="Flowers" data-hi="फूल">Flowers</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="upload-buttons" id="diseaseUploadButtons">
+                        <button type="button" class="btn-primary camera-btn" id="diseaseCameraBtn">
+                            <span data-en="Open Camera" data-hi="कैमरा खोलें">Open Camera</span>
+                        </button>
+                        <button type="button" class="btn-secondary upload-photo-btn" id="diseaseUploadPhotoBtn">
+                            <span data-en="Upload Leaf Photo" data-hi="पत्ती की फोटो अपलोड करें">Upload Leaf Photo</span>
+                        </button>
+                    </div>
+                    <input type="file" id="diseaseImageInput" accept="image/jpeg,image/png,image/webp,image/bmp,image/gif" hidden>
+                    <div class="inline-error-banner" id="diseaseErrorBanner" role="alert" style="display: none;">
+                        <span id="diseaseErrorText"></span>
+                        <button type="button" class="btn-secondary retry-btn" id="diseaseRetryBtn" data-en="Retry" data-hi="पुनः प्रयास करें">Retry</button>
+                    </div>
+                    <div class="preview-area" id="diseasePreviewArea" style="display: none;">
+                        <img id="diseasePreviewImage" src="" alt="Crop Disease Preview">
+                        <div class="preview-actions">
+                            <button type="button" class="btn-primary analyze-btn" id="diseaseAnalyzeBtn" data-en="Analyze Crop Disease" data-hi="फसल रोग का विश्लेषण करें">Analyze Crop Disease</button>
+                            <button type="button" class="btn-secondary remove-btn" id="diseaseRemoveBtn" data-en="Remove" data-hi="हटाएं">Remove</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- Crop Disease Results Section -->
+        <section id="diseaseResults" class="results-section" style="display: none;">
+            <div class="container">
+                <h2 class="section-title" data-en="Crop Disease Analysis Results" data-hi="फसल रोग विश्लेषण के परिणाम">Crop Disease Analysis Results</h2>
+                <div class="result-card">
+                    <div class="result-image">
+                        <img id="diseaseResultImage" src="" alt="Crop Leaf">
+                    </div>
+                    <div class="result-info">
+                        <div class="result-header-row">
+                            <div>
+                                <h3 id="diseaseName">-</h3>
+                                <p class="scientific-name" id="diseaseScientific">-</p>
+                            </div>
+                            <span class="status-badge" id="diseaseSeverityBadge" style="display: none;"></span>
+                        </div>
+                        <div class="info-grid">
+                            <div class="info-item">
+                                <span class="label" data-en="Crop:" data-hi="फसल:">Crop:</span>
+                                <span class="value" id="diseaseCropName">-</span>
+                            </div>
+                            <div class="info-item">
+                                <span class="label" data-en="Category:" data-hi="श्रेणी:">Category:</span>
+                                <span class="value" id="diseaseCategory">-</span>
+                            </div>
+                            <div class="info-item">
+                                <span class="label" data-en="Plant Health:" data-hi="पौधे की स्थिति:">Plant Health:</span>
+                                <span class="value" id="diseaseHealthyStatus">-</span>
+                            </div>
+                            <div class="info-item">
+                                <span class="label" data-en="Severity:" data-hi="गंभीरता:">Severity:</span>
+                                <span class="value" id="diseaseSeverity">-</span>
+                            </div>
+                            <div class="info-item full-width">
+                                <span class="label" data-en="Visible Symptoms:" data-hi="दिखने वाले लक्षण:">Visible Symptoms:</span>
+                                <span class="value" id="diseaseSymptoms">-</span>
+                            </div>
+                            <div class="info-item full-width">
+                                <span class="label" data-en="Possible Causes:" data-hi="संभावित कारण:">Possible Causes:</span>
+                                <span class="value" id="diseaseCauses">-</span>
+                            </div>
+                            <div class="info-item full-width">
+                                <span class="label" data-en="Confidence / Uncertainty:" data-hi="विश्वास / अनिश्चितता:">Confidence / Uncertainty:</span>
+                                <span class="value" id="diseaseConfidenceNote">-</span>
+                            </div>
+                            <div class="info-item full-width">
+                                <span class="label" data-en="Recommended Next Steps:" data-hi="अगले आवश्यक कदम:">Recommended Next Steps:</span>
+                                <span class="value" id="diseaseNextSteps">-</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
         <!-- Prediction History Section -->
         <section id="history" class="history-section">
             <div class="container">
@@ -425,7 +539,7 @@
         </div>
     </footer>
 
-    <script src="config.js?v=11"></script>
-    <script src="script.js?v=11"></script>
+    <script src="config.js?v=12"></script>
+    <script src="script.js?v=12"></script>
 </body>
 </html>
