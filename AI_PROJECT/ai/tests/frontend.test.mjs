@@ -114,7 +114,10 @@ function createMockDOM() {
         'assistantInput', 'assistantSendBtn', 'assistantPlayBtn',
         'assistantPauseBtn', 'assistantStopBtn', 'assistantTtsStatus',
         'assistantErrorBanner', 'assistantErrorText', 'assistantRetryBtn',
-        'assistantChatEmpty', 'assistantChatList'
+        'assistantChatEmpty', 'assistantChatList',
+        'offlineStatusBar', 'networkStatusBadge', 'offlineFeatureNote',
+        'offlineQueueCount', 'syncQueueBtn', 'installAppBtn',
+        'installHelpText', 'offlineQueueBanner'
     ];
     ids.forEach((id) => makeEl(id));
 
@@ -1072,4 +1075,105 @@ test('Voice-Based AI Assistant: EN/HI speech input, mic errors, TTS playback, EN
     await app.clearAssistantHistory();
     assert.equal(deletedAll, true);
     assert.equal(elements.get('assistantChatEmpty').style.display, 'block');
+});
+
+test('Offline Mode & PWA: manifest, sw.js, registration, offline saved data, queue dedup, and sync', async () => {
+    const aiDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+    const manifest = JSON.parse(fs.readFileSync(path.join(aiDir, 'manifest.webmanifest'), 'utf8'));
+    assert.equal(manifest.display, 'standalone');
+    assert.ok(manifest.icons.some((ic) => ic.sizes === '192x192' && fs.existsSync(path.join(aiDir, ic.src))));
+    assert.ok(manifest.icons.some((ic) => ic.sizes === '512x512' && fs.existsSync(path.join(aiDir, ic.src))));
+    assert.ok(fs.existsSync(path.join(aiDir, 'offline.html')));
+    const swSrc = fs.readFileSync(path.join(aiDir, 'sw.js'), 'utf8');
+    assert.ok(swSrc.includes('agripest-static-v16'));
+    assert.ok(swSrc.includes('isSensitiveOrDynamicApi'));
+
+    let registeredSw = '';
+    const syncedEndpoints = [];
+    const { app, elements } = loadAppWithMocks(async (url, opts = {}) => {
+        if (opts.method === 'POST') {
+            syncedEndpoints.push(url);
+            return { ok: true, status: 200, json: async () => ({ success: true, answer: 'Synced answer' }) };
+        }
+        if (url.endsWith('/api/treatment-advice')) {
+            return { ok: true, json: async () => ({ success: true, advice_list: [{ id: 1, source_type: 'insect', target_name: 'Aphid', crop: 'Tomato', advice: { summary: 'IPM' } }] }) };
+        }
+        if (url.endsWith('/api/weather-risk')) {
+            return { ok: true, json: async () => ({ success: true, alerts: [{ id: 2, location_name: 'Pune', crop: 'Tomato', risk_level: 'Low', risk_code: 'low', weather: {}, assessment: {} }] }) };
+        }
+        if (url.endsWith('/api/assistant')) {
+            return { ok: true, json: async () => ({ success: true, messages: [{ id: 3, question: 'Q1', answer: 'A1', payload: {} }] }) };
+        }
+        return { ok: true, json: async () => ({ success: true }) };
+    });
+
+    // Simple in-memory localStorage mock for queue & offline cache persistence
+    const lsMap = new Map();
+    globalThis.localStorage = {
+        getItem: (k) => (lsMap.has(k) ? lsMap.get(k) : null),
+        setItem: (k, v) => lsMap.set(k, String(v))
+    };
+
+    // Prime online caches first
+    await app.renderSavedAdviceList();
+    await app.renderSavedWeatherAlerts();
+    await app.renderAssistantHistory();
+
+    // Service Worker registration
+    Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: {
+            onLine: false,
+            serviceWorker: {
+                register: async (swPath) => {
+                    registeredSw = swPath;
+                    return { addEventListener() {} };
+                }
+            }
+        }
+    });
+    await app.registerServiceWorker();
+    assert.equal(registeredSw, './sw.js');
+
+    // Offline status indicator in EN & HI
+    await app.updateNetworkStatusUI();
+    assert.equal(elements.get('networkStatusBadge').textContent, 'Offline');
+    assert.equal(elements.get('offlineFeatureNote').style.display, 'inline');
+    app.switchLanguage('hi', false, false);
+    assert.equal(elements.get('networkStatusBadge').textContent, 'ऑफ़लाइन');
+    app.switchLanguage('en', false, false);
+
+    // Offline live AI blocks without fabricating predictions
+    elements.get('previewImage').src = 'data:image/png;base64,ZmFrZQ==';
+    await app.analyzeInsect();
+    assert.ok(elements.get('inlineErrorText').textContent.includes('offline'));
+
+    // Saved advice, weather, and assistant messages remain viewable offline
+    await app.renderSavedAdviceList({ useCacheOnly: false });
+    await app.renderSavedWeatherAlerts({ useCacheOnly: false });
+    await app.renderAssistantHistory({ useCacheOnly: false });
+    assert.equal(elements.get('savedAdviceList').children.length >= 1, true);
+    assert.equal(elements.get('savedWeatherList').children.length >= 1, true);
+    assert.equal(elements.get('assistantChatList').children.length >= 1, true);
+
+    // Queue actions offline + duplicate prevention
+    elements.get('assistantInput').value = 'How to manage aphids?';
+    const q1 = await app.sendAssistantQuestion();
+    assert.equal(q1.queued, true);
+    elements.get('assistantInput').value = 'How to manage aphids?';
+    const q2 = await app.sendAssistantQuestion();
+    assert.equal(q2.queued, true);
+    const pendingList = await app.OfflineQueue.list();
+    assert.equal(pendingList.length, 1);
+
+    // Reconnect and sync
+    Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: { onLine: true, serviceWorker: globalThis.navigator.serviceWorker }
+    });
+    const syncRes = await app.processOfflineQueue();
+    assert.equal(syncRes.synced, 1);
+    assert.equal(syncRes.failed, 0);
+    assert.equal((await app.OfflineQueue.list()).length, 0);
+    assert.equal(syncedEndpoints.length, 1);
 });
