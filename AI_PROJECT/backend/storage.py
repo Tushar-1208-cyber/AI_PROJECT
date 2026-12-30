@@ -87,8 +87,36 @@ def _migrate_v1(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_v2(conn: sqlite3.Connection) -> None:
+    """Add treatment_advice table linked to identifications."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS treatment_advice (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            identification_id INTEGER,
+            source_type TEXT NOT NULL DEFAULT 'insect',
+            crop TEXT DEFAULT '',
+            target_name TEXT NOT NULL,
+            severity TEXT DEFAULT '',
+            lang TEXT DEFAULT 'en',
+            is_uncertain INTEGER DEFAULT 0,
+            is_healthy INTEGER DEFAULT 0,
+            advice_json TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_treatment_advice_created_at
+            ON treatment_advice(created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_treatment_advice_ident
+            ON treatment_advice(identification_id);
+        """
+    )
+
+
 MIGRATIONS: List[Tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "initial_persistent_schema", _migrate_v1),
+    (2, "treatment_advice_schema", _migrate_v2),
 ]
 
 
@@ -115,13 +143,16 @@ class _PgConnWrapper:
 
     def execute(self, sql: str, params: Tuple[Any, ...] = ()) -> _PgCursorWrapper:
         pg_sql = sql.replace("?", "%s")
-        is_insert_ident = "INSERT INTO identifications" in pg_sql and "RETURNING" not in pg_sql.upper()
-        if is_insert_ident:
+        is_insert_returning = (
+            ("INSERT INTO identifications" in pg_sql or "INSERT INTO treatment_advice" in pg_sql)
+            and "RETURNING" not in pg_sql.upper()
+        )
+        if is_insert_returning:
             pg_sql = pg_sql.rstrip().rstrip(";") + " RETURNING id"
         cur = self._conn.cursor()
         cur.execute(pg_sql, params)
         lastrowid = None
-        if is_insert_ident:
+        if is_insert_returning:
             row = cur.fetchone()
             if row:
                 lastrowid = row["id"] if isinstance(row, dict) else row[0]
@@ -224,6 +255,27 @@ class PersistentStore:
                             created_at TEXT NOT NULL
                         )
                         """
+                    )
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS treatment_advice (
+                            id SERIAL PRIMARY KEY,
+                            identification_id INTEGER,
+                            source_type TEXT NOT NULL DEFAULT 'insect',
+                            crop TEXT DEFAULT '',
+                            target_name TEXT NOT NULL,
+                            severity TEXT DEFAULT '',
+                            lang TEXT DEFAULT 'en',
+                            is_uncertain INTEGER DEFAULT 0,
+                            is_healthy INTEGER DEFAULT 0,
+                            advice_json TEXT NOT NULL,
+                            created_at BIGINT NOT NULL,
+                            updated_at TEXT NOT NULL
+                        )
+                        """
+                    )
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_treatment_advice_created_at ON treatment_advice(created_at DESC)"
                     )
                 return
             except Exception as exc:
@@ -545,13 +597,107 @@ class PersistentStore:
         except sqlite3.Error as exc:
             raise StorageError(f"Failed to clear identifications: {exc}") from exc
 
+    def _advice_row_to_dict(self, row: Any) -> Dict[str, Any]:
+        advice_data = json.loads(row["advice_json"])
+        return {
+            "id": row["id"],
+            "identification_id": row["identification_id"],
+            "source_type": row["source_type"],
+            "crop": row["crop"],
+            "target_name": row["target_name"],
+            "severity": row["severity"],
+            "lang": row["lang"],
+            "is_uncertain": bool(row["is_uncertain"]),
+            "is_healthy": bool(row["is_healthy"]),
+            "timestamp": row["created_at"],
+            "advice": advice_data,
+        }
+
+    def save_treatment_advice(
+        self,
+        advice: Dict[str, Any],
+        identification_id: Optional[int] = None,
+        source_type: str = "insect",
+        crop: Optional[str] = None,
+        target_name: str = "",
+        severity: Optional[str] = None,
+        lang: str = "en",
+        is_uncertain: bool = False,
+        is_healthy: bool = False,
+    ) -> Dict[str, Any]:
+        now = _utc_now_iso()
+        ts_ms = int(time.time() * 1000)
+        try:
+            with self._connection() as conn:
+                cur = conn.execute(
+                    """
+                    INSERT INTO treatment_advice (
+                        identification_id, source_type, crop, target_name, severity,
+                        lang, is_uncertain, is_healthy, advice_json, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        identification_id,
+                        "crop_disease" if source_type == "crop_disease" else "insect",
+                        str(crop or "").strip(),
+                        str(target_name or "Unknown").strip() or "Unknown",
+                        str(severity or "").strip(),
+                        "hi" if lang == "hi" else "en",
+                        1 if is_uncertain else 0,
+                        1 if is_healthy else 0,
+                        json.dumps(advice),
+                        ts_ms,
+                        now,
+                    ),
+                )
+                row = conn.execute("SELECT * FROM treatment_advice WHERE id = ?", (cur.lastrowid,)).fetchone()
+                return self._advice_row_to_dict(row)
+        except Exception as exc:
+            if isinstance(exc, StorageError):
+                raise
+            raise StorageError(f"Failed to save treatment advice: {exc}") from exc
+
+    def list_treatment_advice(self, limit: int = 100, identification_id: Optional[int] = None) -> List[Dict[str, Any]]:
+        try:
+            with self._connection() as conn:
+                if identification_id is not None:
+                    rows = conn.execute(
+                        "SELECT * FROM treatment_advice WHERE identification_id = ? ORDER BY created_at DESC LIMIT ?",
+                        (int(identification_id), max(1, min(limit, 500))),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT * FROM treatment_advice ORDER BY created_at DESC LIMIT ?",
+                        (max(1, min(limit, 500)),),
+                    ).fetchall()
+                return [self._advice_row_to_dict(r) for r in rows]
+        except Exception as exc:
+            raise StorageError(f"Failed to list treatment advice: {exc}") from exc
+
+    def get_treatment_advice(self, advice_id: int) -> Optional[Dict[str, Any]]:
+        try:
+            with self._connection() as conn:
+                row = conn.execute("SELECT * FROM treatment_advice WHERE id = ?", (advice_id,)).fetchone()
+                return self._advice_row_to_dict(row) if row else None
+        except Exception as exc:
+            raise StorageError(f"Failed to read treatment advice: {exc}") from exc
+
+    def delete_treatment_advice(self, advice_id: int) -> bool:
+        try:
+            with self._connection() as conn:
+                cur = conn.execute("DELETE FROM treatment_advice WHERE id = ?", (advice_id,))
+                return cur.rowcount > 0
+        except Exception as exc:
+            raise StorageError(f"Failed to delete treatment advice: {exc}") from exc
+
     def export_all(self) -> Dict[str, Any]:
-        """Export preferences and identification records as a portable JSON bundle (no secrets)."""
+        """Export preferences, identification records, and saved treatment advice as a portable JSON bundle (no secrets)."""
         return {
             "schema_version": MIGRATIONS[-1][0],
             "exported_at": _utc_now_iso(),
             "preferences": self.get_preferences(),
             "identifications": self.list_identifications(limit=1000),
+            "treatment_advice": self.list_treatment_advice(limit=1000),
         }
 
     def export_zip_bytes(self) -> bytes:
