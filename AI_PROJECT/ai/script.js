@@ -8,8 +8,11 @@
     let currentLang = 'en';
     let lastPredictionResult = null;
     let lastAnalyzedImageSrc = '';
+    let lastDiseaseResult = null;
+    let lastDiseaseImageSrc = '';
     let lastHealthStatus = null;
     let activeAnalysisController = null;
+    let activeDiseaseController = null;
     let listenersBound = false;
     let cachedHistoryItems = null;
     let preferenceSaveSeq = 0;
@@ -69,7 +72,13 @@
             statusOffline: 'Backend server is not reachable. Start the backend (app.py or start.ps1) to enable identification.',
             statusSetupNeeded: 'Local model is binary-only (10-class model not yet trained) and GEMINI_API_KEY is not set in .env. UI, Crop selection, History, and Language toggle work; add GEMINI_API_KEY to .env for live identification.',
             statusGeminiReady: 'Connected (Gemini Vision Mode): Live identification is ready. Note: Local model is binary-only, so confidence bars and Grad-CAM are disabled.',
-            statusFullReady: 'Connected: Verified 10-class local model and full dashboard are ready.'
+            statusFullReady: 'Connected: Verified 10-class local model and full dashboard are ready.',
+            analyzeDisease: 'Analyze Crop Disease',
+            analyzingDisease: 'Analyzing crop...',
+            diseaseFailed: 'Disease analysis failed. Please check that the backend server is running and try again.',
+            diseaseAlt: 'Crop leaf',
+            typeInsect: 'Insect',
+            typeDisease: 'Crop Disease'
         },
         hi: {
             title: 'AgriPest - किसानों के लिए AI-संचालित कीट पहचान',
@@ -102,7 +111,13 @@
             statusOffline: 'बैकएंड सर्वर उपलब्ध नहीं है। पहचान शुरू करने के लिए बैकएंड (app.py या start.ps1) चलाएं।',
             statusSetupNeeded: 'लोकल मॉडल केवल बाइनरी है (10-वर्ग मॉडल उपलब्ध नहीं) और .env में GEMINI_API_KEY सेट नहीं है। UI, फसल चयन, इतिहास और भाषा स्विच काम करते हैं; लाइव पहचान के लिए .env में GEMINI_API_KEY जोड़ें।',
             statusGeminiReady: 'कनेक्टेड (Gemini Vision मोड): लाइव पहचान तैयार है। नोट: लोकल मॉडल बाइनरी होने के कारण कॉन्फिडेंस बार और Grad-CAM बंद हैं।',
-            statusFullReady: 'कनेक्टेड: सत्यापित 10-वर्ग लोकल मॉडल और पूरा डैशबोर्ड तैयार है।'
+            statusFullReady: 'कनेक्टेड: सत्यापित 10-वर्ग लोकल मॉडल और पूरा डैशबोर्ड तैयार है।',
+            analyzeDisease: 'फसल रोग का विश्लेषण करें',
+            analyzingDisease: 'फसल का विश्लेषण कर रहे हैं...',
+            diseaseFailed: 'फसल रोग विश्लेषण विफल रहा। कृपया जांचें कि बैकएंड सर्वर चल रहा है और पुनः प्रयास करें।',
+            diseaseAlt: 'फसल की पत्ती',
+            typeInsect: 'कीट',
+            typeDisease: 'फसल रोग'
         }
     };
 
@@ -368,6 +383,10 @@
         const savedCrop = cropSel ? cropSel.value : '';
         const partSel = document.getElementById('plantPartSelect');
         const savedPart = partSel ? partSel.value : '';
+        const diseaseCropSel = document.getElementById('diseaseCropSelect');
+        const savedDiseaseCrop = diseaseCropSel ? diseaseCropSel.value : '';
+        const diseasePartSel = document.getElementById('diseasePartSelect');
+        const savedDiseasePart = diseasePartSel ? diseasePartSel.value : '';
 
         document.querySelectorAll('.lang-btn').forEach((btn) => {
             btn.classList.toggle('active', btn.dataset.lang === currentLang);
@@ -390,11 +409,23 @@
             partSel.value = savedPart;
             partSel.setAttribute('aria-label', currentLang === 'hi' ? 'प्रभावित भाग चुनें' : 'Select affected plant part');
         }
+        if (diseaseCropSel) {
+            diseaseCropSel.value = savedDiseaseCrop;
+            diseaseCropSel.setAttribute('aria-label', currentLang === 'hi' ? 'रोग जांच के लिए फसल चुनें' : 'Select crop for disease check');
+        }
+        if (diseasePartSel) {
+            diseasePartSel.value = savedDiseasePart;
+            diseasePartSel.setAttribute('aria-label', currentLang === 'hi' ? 'रोग जांच के लिए प्रभावित भाग चुनें' : 'Select affected plant part for disease check');
+        }
 
         const previewImg = document.getElementById('previewImage');
         if (previewImg) previewImg.setAttribute('alt', t('previewAlt'));
+        const diseasePreviewImg = document.getElementById('diseasePreviewImage');
+        if (diseasePreviewImg) diseasePreviewImg.setAttribute('alt', t('previewAlt'));
         const resultImg = document.getElementById('resultImage');
         if (resultImg) resultImg.setAttribute('alt', t('insectAlt'));
+        const diseaseResultImg = document.getElementById('diseaseResultImage');
+        if (diseaseResultImg) diseaseResultImg.setAttribute('alt', t('diseaseAlt'));
         const gcOrig = document.getElementById('gradcamOriginal');
         if (gcOrig) gcOrig.setAttribute('alt', t('gradcamOrigAlt'));
         const gcOver = document.getElementById('gradcamOverlay');
@@ -428,9 +459,16 @@
         if (analyzeBtn && !analyzeBtn.disabled) {
             analyzeBtn.textContent = t('analyze');
         }
+        const diseaseAnalyzeBtn = document.getElementById('diseaseAnalyzeBtn');
+        if (diseaseAnalyzeBtn && !diseaseAnalyzeBtn.disabled) {
+            diseaseAnalyzeBtn.textContent = t('analyzeDisease');
+        }
 
         if (lastPredictionResult) {
             renderPredictionResult(lastPredictionResult, lastAnalyzedImageSrc);
+        }
+        if (lastDiseaseResult) {
+            renderDiseaseResult(lastDiseaseResult, lastDiseaseImageSrc);
         }
         if (lastHealthStatus !== null) {
             renderSystemStatus(lastHealthStatus);
@@ -555,16 +593,22 @@
         reader.readAsDataURL(file);
     }
 
-    async function openCamera() {
-        hideInlineError();
+    async function openCamera(target = 'insect') {
+        const isDisease = target === 'disease';
+        const showTargetError = (msg) => (isDisease ? showDiseaseError(msg) : showInlineError(msg));
+        if (isDisease) {
+            hideDiseaseError();
+        } else {
+            hideInlineError();
+        }
         try {
             if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-                const imageInput = document.getElementById('imageInput');
+                const imageInput = document.getElementById(isDisease ? 'diseaseImageInput' : 'imageInput');
                 if (imageInput) {
                     imageInput.setAttribute('capture', 'environment');
                     imageInput.click();
                 } else {
-                    showInlineError(t('cameraFallbackError'));
+                    showTargetError(t('cameraFallbackError'));
                 }
                 return;
             }
@@ -605,7 +649,7 @@
                 if (!video.videoWidth || !video.videoHeight) {
                     modalStatus.textContent = t('cameraCaptureError');
                     modalStatus.style.display = 'block';
-                    showInlineError(t('cameraCaptureError'));
+                    showTargetError(t('cameraCaptureError'));
                     return;
                 }
                 modalStatus.style.display = 'none';
@@ -615,7 +659,7 @@
                 const ctx = canvas.getContext('2d');
                 if (!ctx) {
                     closeModal();
-                    showInlineError(t('cameraCaptureError'));
+                    showTargetError(t('cameraCaptureError'));
                     return;
                 }
                 ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
@@ -623,11 +667,15 @@
                     (blob) => {
                         closeModal();
                         if (!blob) {
-                            showInlineError(t('cameraCaptureError'));
+                            showTargetError(t('cameraCaptureError'));
                             return;
                         }
                         const file = new File([blob], 'camera-photo.jpg', { type: 'image/jpeg' });
-                        handleFileSelect(file);
+                        if (isDisease) {
+                            handleDiseaseFileSelect(file);
+                        } else {
+                            handleFileSelect(file);
+                        }
                     },
                     'image/jpeg',
                     0.9
@@ -646,8 +694,120 @@
             modal.appendChild(controls);
             document.body.appendChild(modal);
         } catch (err) {
-            showInlineError(t('cameraFallbackError'));
+            showTargetError(t('cameraFallbackError'));
         }
+    }
+
+    function showDiseaseError(message) {
+        const banner = document.getElementById('diseaseErrorBanner');
+        const text = document.getElementById('diseaseErrorText');
+        if (banner && text) {
+            text.textContent = message;
+            banner.style.display = 'flex';
+        }
+    }
+
+    function hideDiseaseError() {
+        const banner = document.getElementById('diseaseErrorBanner');
+        if (banner) banner.style.display = 'none';
+    }
+
+    function resetDiseaseSelectionState() {
+        hideDiseaseError();
+        const imageInput = document.getElementById('diseaseImageInput');
+        const previewImage = document.getElementById('diseasePreviewImage');
+        const previewArea = document.getElementById('diseasePreviewArea');
+        const uploadButtons = document.getElementById('diseaseUploadButtons');
+        const resultsSection = document.getElementById('diseaseResults');
+
+        if (imageInput) imageInput.value = '';
+        if (previewImage) {
+            previewImage.removeAttribute('src');
+        }
+        if (previewArea) previewArea.style.display = 'none';
+        if (uploadButtons) uploadButtons.style.display = 'flex';
+        if (resultsSection) resultsSection.style.display = 'none';
+
+        lastDiseaseResult = null;
+        lastDiseaseImageSrc = '';
+    }
+
+    function handleDiseaseFileSelect(file) {
+        hideDiseaseError();
+        const check = validateImageFile(file);
+        if (!check.valid) {
+            showDiseaseError(t(check.errorKey));
+            return;
+        }
+
+        if (typeof FileReader === 'undefined') return;
+        const reader = new FileReader();
+        reader.onload = (e) => {
+            const previewImage = document.getElementById('diseasePreviewImage');
+            const previewArea = document.getElementById('diseasePreviewArea');
+            const uploadButtons = document.getElementById('diseaseUploadButtons');
+            if (previewImage) previewImage.src = e.target.result;
+            if (previewArea) previewArea.style.display = 'block';
+            if (uploadButtons) uploadButtons.style.display = 'none';
+        };
+        reader.onerror = () => {
+            showDiseaseError(t('fileReadError'));
+        };
+        reader.readAsDataURL(file);
+    }
+
+    function renderDiseaseResult(data, imageSrc) {
+        lastDiseaseResult = data;
+        lastDiseaseImageSrc = imageSrc;
+        const resultsSection = document.getElementById('diseaseResults');
+        const resultImage = document.getElementById('diseaseResultImage');
+        if (!resultsSection || !resultImage) return;
+
+        const localized = localizeResult(data, currentLang);
+        if (imageSrc) {
+            resultImage.src = imageSrc;
+        }
+
+        const nameEl = document.getElementById('diseaseName');
+        const sciEl = document.getElementById('diseaseScientific');
+        const badgeEl = document.getElementById('diseaseSeverityBadge');
+        const cropEl = document.getElementById('diseaseCropName');
+        const catEl = document.getElementById('diseaseCategory');
+        const healthyEl = document.getElementById('diseaseHealthyStatus');
+        const sevEl = document.getElementById('diseaseSeverity');
+        const sympEl = document.getElementById('diseaseSymptoms');
+        const causeEl = document.getElementById('diseaseCauses');
+        const confEl = document.getElementById('diseaseConfidenceNote');
+        const nextEl = document.getElementById('diseaseNextSteps');
+
+        const diseaseLabel = localized.disease_name || localized.name || data.disease_name || data.name || 'Unknown';
+        if (nameEl) nameEl.textContent = diseaseLabel;
+        if (sciEl) sciEl.textContent = localized.scientific || data.scientific || 'N/A';
+        if (cropEl) cropEl.textContent = localized.crop_name || data.crop_name || 'N/A';
+        if (catEl) catEl.textContent = localized.disease_category || localized.family || data.disease_category || 'N/A';
+
+        const healthyText = localized.is_healthy === true
+            ? (currentLang === 'hi' ? 'स्वस्थ (कोई स्पष्ट रोग नहीं)' : 'Healthy (No obvious disease)')
+            : (localized.is_healthy === false && localized.is_plant !== false
+                ? (currentLang === 'hi' ? 'रोग के लक्षण मौजूद' : 'Disease symptoms detected')
+                : (currentLang === 'hi' ? 'अनिश्चित' : 'Uncertain'));
+        if (healthyEl) healthyEl.textContent = healthyText;
+
+        const sevText = localized.severity || localized.harmful || data.severity || t('unknownStatus');
+        if (sevEl) sevEl.textContent = sevText;
+        if (sympEl) sympEl.textContent = localized.symptoms || localized.description || data.symptoms || '-';
+        if (causeEl) causeEl.textContent = localized.causes || localized.habitat || data.causes || '-';
+        if (confEl) confEl.textContent = localized.confidence_note || data.confidence_note || '-';
+        if (nextEl) nextEl.textContent = localized.next_steps || localized.recommendation || data.next_steps || '-';
+
+        if (badgeEl) {
+            const sevCode = localized.severity_code || data.severity_code || 'uncertain';
+            badgeEl.className = `status-badge ${sevCode}`;
+            badgeEl.textContent = sevText;
+            badgeEl.style.display = 'inline-block';
+        }
+
+        resultsSection.style.display = 'block';
     }
 
     function imageToBase64(imageElement) {
@@ -972,6 +1132,7 @@
             items.forEach((item) => {
                 const card = document.createElement('div');
                 card.className = 'history-card';
+                const isDisease = Boolean(item.result && item.result.analysis_type === 'crop_disease');
                 const localized = localizeResult(item.result, currentLang);
                 const dateStr = new Date(item.timestamp).toLocaleString(currentLang === 'hi' ? 'hi-IN' : 'en-US');
                 const confStr = typeof item.result.confidence === 'number'
@@ -979,15 +1140,25 @@
                     : '';
                 const imgSrc = resolveRecordImageSrc(item);
 
+                const titleText = isDisease
+                    ? (localized.disease_name || localized.name || 'Unknown')
+                    : (localized.name || 'Unknown');
+                const metaLead = isDisease
+                    ? `${localized.crop_name ? localized.crop_name + ' · ' : ''}${localized.severity || localized.harmful || ''}`
+                    : `${localized.harmful || ''}${confStr}`;
+
                 const imgHtml = imgSrc
-                    ? `<img class="history-thumb" src="${imgSrc}" alt="${escapeHtml(localized.name || 'Insect')}">`
-                    : `<div class="history-thumb history-thumb-empty" aria-hidden="true" style="display:flex;align-items:center;justify-content:center;font-size:2.2rem;">🐛</div>`;
+                    ? `<img class="history-thumb" src="${imgSrc}" alt="${escapeHtml(titleText)}">`
+                    : `<div class="history-thumb history-thumb-empty" aria-hidden="true" style="display:flex;align-items:center;justify-content:center;font-size:2.2rem;">${isDisease ? '🌿' : '🐛'}</div>`;
+
+                const typePill = `<span class="history-type-pill ${isDisease ? 'disease' : 'insect'}">${escapeHtml(t(isDisease ? 'typeDisease' : 'typeInsect'))}</span>`;
 
                 card.innerHTML = `
                     ${imgHtml}
                     <div class="history-body">
-                        <h4>${escapeHtml(localized.name || 'Unknown')}</h4>
-                        <div class="history-meta">${escapeHtml(localized.harmful || '')}${escapeHtml(confStr)}<br>${escapeHtml(dateStr)}</div>
+                        ${typePill}
+                        <h4>${escapeHtml(titleText)}</h4>
+                        <div class="history-meta">${escapeHtml(metaLead)}<br>${escapeHtml(dateStr)}</div>
                     </div>
                     <div class="history-actions">
                         <button type="button" class="btn-primary history-view-btn">${escapeHtml(t('viewRecord'))}</button>
@@ -996,14 +1167,25 @@
                 `;
 
                 card.querySelector('.history-view-btn').addEventListener('click', () => {
-                    lastPredictionResult = item.result;
-                    lastAnalyzedImageSrc = imgSrc;
-                    renderPredictionResult(item.result, imgSrc);
-                    if (item.id) {
-                        persistPreferences({ last_viewed_record_id: item.id });
+                    if (isDisease) {
+                        lastDiseaseResult = item.result;
+                        lastDiseaseImageSrc = imgSrc;
+                        renderDiseaseResult(item.result, imgSrc);
+                        if (item.id) {
+                            persistPreferences({ last_viewed_record_id: item.id });
+                        }
+                        const diseaseResultsSec = document.getElementById('diseaseResults');
+                        if (diseaseResultsSec) diseaseResultsSec.scrollIntoView({ behavior: 'smooth' });
+                    } else {
+                        lastPredictionResult = item.result;
+                        lastAnalyzedImageSrc = imgSrc;
+                        renderPredictionResult(item.result, imgSrc);
+                        if (item.id) {
+                            persistPreferences({ last_viewed_record_id: item.id });
+                        }
+                        const resultsSec = document.getElementById('results');
+                        if (resultsSec) resultsSec.scrollIntoView({ behavior: 'smooth' });
                     }
-                    const resultsSec = document.getElementById('results');
-                    if (resultsSec) resultsSec.scrollIntoView({ behavior: 'smooth' });
                 });
 
                 card.querySelector('.history-del-btn').addEventListener('click', async () => {
@@ -1114,6 +1296,87 @@
         }
     }
 
+    async function analyzeCropDisease() {
+        hideDiseaseError();
+        const previewImage = document.getElementById('diseasePreviewImage');
+        const analyzeBtn = document.getElementById('diseaseAnalyzeBtn');
+
+        if (!previewImage || !previewImage.src) {
+            showDiseaseError(t('noImage'));
+            return;
+        }
+
+        if (activeDiseaseController) {
+            activeDiseaseController.abort();
+        }
+        activeDiseaseController = new AbortController();
+
+        if (analyzeBtn) {
+            analyzeBtn.textContent = t('analyzingDisease');
+            analyzeBtn.disabled = true;
+            analyzeBtn.style.opacity = '0.7';
+        }
+
+        try {
+            const cfg = getConfig();
+            const endpoint = cfg.DISEASE_ANALYZE_URL || (cfg.API_BASE_URL ? `${cfg.API_BASE_URL}/analyze-disease` : 'http://localhost:5000/analyze-disease');
+            const imageBase64 = await imageToBase64(previewImage);
+            const crop = (document.getElementById('diseaseCropSelect') && document.getElementById('diseaseCropSelect').value) || '';
+            const plantPart = (document.getElementById('diseasePartSelect') && document.getElementById('diseasePartSelect').value) || '';
+
+            const resp = await fetch(endpoint, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                signal: activeDiseaseController.signal,
+                body: JSON.stringify({
+                    image: imageBase64,
+                    lang: currentLang,
+                    crop,
+                    plant_part: plantPart
+                })
+            });
+
+            const payload = await resp.json().catch(() => ({}));
+            if (!resp.ok || !payload.success) {
+                if (resp.status === 503 && payload.error === 'GEMINI_TEMPORARY_UNAVAILABLE') {
+                    throw new Error(t('geminiBusy'));
+                }
+                throw new Error(payload.message || t('diseaseFailed'));
+            }
+
+            lastDiseaseResult = payload;
+            lastDiseaseImageSrc = previewImage.src;
+            renderDiseaseResult(payload, previewImage.src);
+
+            const resultsSection = document.getElementById('diseaseResults');
+            if (resultsSection) resultsSection.scrollIntoView({ behavior: 'smooth' });
+
+            try {
+                const thumb = await makeThumbnail(previewImage.src);
+                await HistoryStore.add({
+                    timestamp: Date.now(),
+                    thumbnail: thumb,
+                    record_id: payload.record_id || null,
+                    synced: Boolean(payload.record_id),
+                    result: payload
+                });
+                renderHistoryList();
+            } catch (_historyErr) {
+                // Non-fatal
+            }
+        } catch (err) {
+            if (err && err.name === 'AbortError') return;
+            showDiseaseError((err && err.message) || t('diseaseFailed'));
+        } finally {
+            activeDiseaseController = null;
+            if (analyzeBtn) {
+                analyzeBtn.textContent = t('analyzeDisease');
+                analyzeBtn.disabled = false;
+                analyzeBtn.style.opacity = '1';
+            }
+        }
+    }
+
     function setupEventListeners() {
         if (listenersBound) return;
         listenersBound = true;
@@ -1180,6 +1443,37 @@
 
         const removeBtn = document.getElementById('removeBtn');
         if (removeBtn) removeBtn.addEventListener('click', resetSelectionState);
+
+        const diseaseImageInput = document.getElementById('diseaseImageInput');
+        if (diseaseImageInput) {
+            diseaseImageInput.addEventListener('change', (e) => {
+                if (e.target.files && e.target.files[0]) {
+                    handleDiseaseFileSelect(e.target.files[0]);
+                }
+            });
+        }
+
+        const diseaseUploadPhotoBtn = document.getElementById('diseaseUploadPhotoBtn');
+        if (diseaseUploadPhotoBtn && diseaseImageInput) {
+            diseaseUploadPhotoBtn.addEventListener('click', () => {
+                diseaseImageInput.removeAttribute('capture');
+                diseaseImageInput.click();
+            });
+        }
+
+        const diseaseCameraBtn = document.getElementById('diseaseCameraBtn');
+        if (diseaseCameraBtn) {
+            diseaseCameraBtn.addEventListener('click', () => openCamera('disease'));
+        }
+
+        const diseaseAnalyzeBtn = document.getElementById('diseaseAnalyzeBtn');
+        if (diseaseAnalyzeBtn) diseaseAnalyzeBtn.addEventListener('click', analyzeCropDisease);
+
+        const diseaseRetryBtn = document.getElementById('diseaseRetryBtn');
+        if (diseaseRetryBtn) diseaseRetryBtn.addEventListener('click', analyzeCropDisease);
+
+        const diseaseRemoveBtn = document.getElementById('diseaseRemoveBtn');
+        if (diseaseRemoveBtn) diseaseRemoveBtn.addEventListener('click', resetDiseaseSelectionState);
 
         const clearHistoryBtn = document.getElementById('clearHistoryBtn');
         if (clearHistoryBtn) {
@@ -1390,6 +1684,10 @@
         resetSelectionState,
         analyzeInsect,
         renderPredictionResult,
+        handleDiseaseFileSelect,
+        resetDiseaseSelectionState,
+        analyzeCropDisease,
+        renderDiseaseResult,
         renderSystemStatus,
         checkBackendHealth,
         persistPreferences,
@@ -1399,7 +1697,7 @@
         closeMobileMenu,
         openCamera,
         HistoryStore,
-        getState: () => ({ currentLang, lastPredictionResult, lastAnalyzedImageSrc })
+        getState: () => ({ currentLang, lastPredictionResult, lastAnalyzedImageSrc, lastDiseaseResult, lastDiseaseImageSrc })
     };
 
     if (typeof window !== 'undefined') {
