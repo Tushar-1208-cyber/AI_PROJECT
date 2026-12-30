@@ -13,10 +13,14 @@
     let lastAdvisorResult = null;
     let lastAdvisorContext = null;
     let cachedSavedAdvice = null;
+    let lastWeatherResult = null;
+    let lastWeatherCoords = null;
+    let cachedWeatherAlerts = null;
     let lastHealthStatus = null;
     let activeAnalysisController = null;
     let activeDiseaseController = null;
     let activeAdvisorController = null;
+    let activeWeatherController = null;
     let listenersBound = false;
     let cachedHistoryItems = null;
     let preferenceSaveSeq = 0;
@@ -85,7 +89,12 @@
             typeDisease: 'Crop Disease',
             adviceFailed: 'Could not generate treatment advice. Please check that the backend server is running and try again.',
             adviceUnavailable: 'Gemini AI service is not configured or temporarily unavailable for generating treatment advice.',
-            adviceNoContext: 'Please run an insect identification or crop disease check first.'
+            adviceNoContext: 'Please run an insect identification or crop disease check first.',
+            weatherMissingLocation: 'Please enter a city, district, or state, or click "Use My Location".',
+            weatherGeoDenied: 'Location permission denied or unavailable. Please enter your city, district, or state manually.',
+            weatherGeoUnsupported: 'Browser geolocation is not supported. Please enter your location manually.',
+            weatherFailed: 'Could not fetch weather or pest risk assessment. Please try again.',
+            weatherLocating: 'Requesting browser location...'
         },
         hi: {
             title: 'AgriPest - किसानों के लिए AI-संचालित कीट पहचान',
@@ -127,7 +136,12 @@
             typeDisease: 'फसल रोग',
             adviceFailed: 'उपचार सलाह तैयार करने में विफल। कृपया जांचें कि बैकएंड सर्वर चल रहा है और पुनः प्रयास करें।',
             adviceUnavailable: 'उपचार सलाह तैयार करने के लिए Gemini AI सेवा अभी उपलब्ध नहीं है।',
-            adviceNoContext: 'कृपया पहले कीट पहचान या फसल रोग जांच चलाएं।'
+            adviceNoContext: 'कृपया पहले कीट पहचान या फसल रोग जांच चलाएं।',
+            weatherMissingLocation: 'कृपया शहर, जिला या राज्य का नाम दर्ज करें, या "मेरा स्थान उपयोग करें" चुनें।',
+            weatherGeoDenied: 'स्थान की अनुमति अस्वीकृत या अनुपलब्ध है। कृपया अपना शहर, जिला या राज्य मैन्युअल रूप से दर्ज करें।',
+            weatherGeoUnsupported: 'ब्राउज़र जियोलोकेशन समर्थित नहीं है। कृपया अपना स्थान मैन्युअल रूप से दर्ज करें।',
+            weatherFailed: 'मौसम या कीट जोखिम आकलन प्राप्त नहीं हो सका। कृपया पुनः प्रयास करें।',
+            weatherLocating: 'ब्राउज़र स्थान प्राप्त किया जा रहा है...'
         }
     };
 
@@ -397,6 +411,8 @@
         const savedDiseaseCrop = diseaseCropSel ? diseaseCropSel.value : '';
         const diseasePartSel = document.getElementById('diseasePartSelect');
         const savedDiseasePart = diseasePartSel ? diseasePartSel.value : '';
+        const weatherCropSel = document.getElementById('weatherCropSelect');
+        const savedWeatherCrop = weatherCropSel ? weatherCropSel.value : '';
 
         document.querySelectorAll('.lang-btn').forEach((btn) => {
             btn.classList.toggle('active', btn.dataset.lang === currentLang);
@@ -426,6 +442,14 @@
         if (diseasePartSel) {
             diseasePartSel.value = savedDiseasePart;
             diseasePartSel.setAttribute('aria-label', currentLang === 'hi' ? 'रोग जांच के लिए प्रभावित भाग चुनें' : 'Select affected plant part for disease check');
+        }
+        if (weatherCropSel) {
+            weatherCropSel.value = savedWeatherCrop || 'Tomato';
+            weatherCropSel.setAttribute('aria-label', currentLang === 'hi' ? 'मौसम जोखिम के लिए फसल चुनें' : 'Select crop for weather pest risk');
+        }
+        const weatherLocInput = document.getElementById('weatherLocationInput');
+        if (weatherLocInput) {
+            weatherLocInput.setAttribute('placeholder', currentLang === 'hi' ? 'जैसे: नासिक, पुणे, लखनऊ' : 'e.g., Nashik, Pune, Lucknow');
         }
 
         const previewImg = document.getElementById('previewImage');
@@ -483,6 +507,9 @@
         if (lastAdvisorResult) {
             renderTreatmentAdvice(lastAdvisorResult, lastAdvisorContext);
         }
+        if (lastWeatherResult) {
+            renderWeatherRiskResult(lastWeatherResult);
+        }
         if (lastHealthStatus !== null) {
             renderSystemStatus(lastHealthStatus);
         }
@@ -490,6 +517,9 @@
             renderHistoryList({ useCacheOnly: Array.isArray(cachedHistoryItems) });
             if (Array.isArray(cachedSavedAdvice)) {
                 renderSavedAdviceList({ useCacheOnly: true });
+            }
+            if (Array.isArray(cachedWeatherAlerts)) {
+                renderSavedWeatherAlerts({ useCacheOnly: true });
             }
         }
     }
@@ -1536,6 +1566,25 @@
         const advisorClearBtn = document.getElementById('advisorClearBtn');
         if (advisorClearBtn) advisorClearBtn.addEventListener('click', resetAdvisorState);
 
+        const checkWeatherRiskBtn = document.getElementById('checkWeatherRiskBtn');
+        if (checkWeatherRiskBtn) checkWeatherRiskBtn.addEventListener('click', () => checkWeatherRisk());
+
+        const refreshWeatherBtn = document.getElementById('refreshWeatherBtn');
+        if (refreshWeatherBtn) refreshWeatherBtn.addEventListener('click', () => checkWeatherRisk());
+
+        const weatherRetryBtn = document.getElementById('weatherRetryBtn');
+        if (weatherRetryBtn) weatherRetryBtn.addEventListener('click', () => checkWeatherRisk());
+
+        const useLocationBtn = document.getElementById('useLocationBtn');
+        if (useLocationBtn) useLocationBtn.addEventListener('click', requestBrowserGeolocation);
+
+        const weatherLocationInput = document.getElementById('weatherLocationInput');
+        if (weatherLocationInput) {
+            weatherLocationInput.addEventListener('input', () => {
+                lastWeatherCoords = null;
+            });
+        }
+
         const clearHistoryBtn = document.getElementById('clearHistoryBtn');
         if (clearHistoryBtn) {
             clearHistoryBtn.addEventListener('click', async () => {
@@ -1735,6 +1784,7 @@
             await loadAndApplyPreferences();
             await renderHistoryList();
             renderSavedAdviceList();
+            renderSavedWeatherAlerts();
             checkBackendHealth();
         });
     }
@@ -2003,6 +2053,266 @@
         }
     }
 
+    function showWeatherError(message) {
+        const banner = document.getElementById('weatherErrorBanner');
+        const text = document.getElementById('weatherErrorText');
+        if (banner && text) {
+            text.textContent = message;
+            banner.style.display = 'flex';
+        }
+    }
+
+    function hideWeatherError() {
+        const banner = document.getElementById('weatherErrorBanner');
+        if (banner) banner.style.display = 'none';
+    }
+
+    function requestBrowserGeolocation() {
+        hideWeatherError();
+        if (typeof navigator === 'undefined' || !navigator.geolocation || typeof navigator.geolocation.getCurrentPosition !== 'function') {
+            showWeatherError(t('weatherGeoUnsupported'));
+            return;
+        }
+        const loading = document.getElementById('weatherLoading');
+        if (loading) {
+            loading.textContent = t('weatherLocating');
+            loading.style.display = 'block';
+        }
+        navigator.geolocation.getCurrentPosition(
+            (pos) => {
+                if (loading) loading.style.display = 'none';
+                const lat = pos && pos.coords && pos.coords.latitude;
+                const lon = pos && pos.coords.longitude;
+                if (typeof lat === 'number' && typeof lon === 'number') {
+                    lastWeatherCoords = { latitude: lat, longitude: lon };
+                    const input = document.getElementById('weatherLocationInput');
+                    if (input) input.value = `GPS (${lat.toFixed(3)}, ${lon.toFixed(3)})`;
+                    checkWeatherRisk();
+                } else {
+                    showWeatherError(t('weatherGeoDenied'));
+                }
+            },
+            () => {
+                if (loading) loading.style.display = 'none';
+                showWeatherError(t('weatherGeoDenied'));
+                const input = document.getElementById('weatherLocationInput');
+                if (input && input.focus) input.focus();
+            },
+            { enableHighAccuracy: false, timeout: 10000, maximumAge: 300000 }
+        );
+    }
+
+    function renderWeatherRiskResult(payload) {
+        lastWeatherResult = payload;
+        const card = document.getElementById('weatherDashboardCard');
+        const refreshBtn = document.getElementById('refreshWeatherBtn');
+        if (!card || !payload || !payload.weather || !payload.assessment) return;
+
+        const wx = payload.weather;
+        const cur = wx.current || {};
+        const assess = payload.assessment;
+        const block = (assess.translations && assess.translations[currentLang]) || assess;
+
+        const locEl = document.getElementById('weatherLocationTitle');
+        const tsEl = document.getElementById('weatherTimestamp');
+        const badgeEl = document.getElementById('weatherRiskBadge');
+        const condEl = document.getElementById('weatherConditionText');
+        const tempEl = document.getElementById('weatherTempVal');
+        const humEl = document.getElementById('weatherHumidityVal');
+        const rainEl = document.getElementById('weatherRainVal');
+        const windEl = document.getElementById('weatherWindVal');
+        const periodEl = document.getElementById('weatherPeriodText');
+        const forecastEl = document.getElementById('weatherForecastList');
+
+        if (locEl) {
+            const cropLabel = payload.crop || '-';
+            locEl.textContent = `${wx.location_name || 'Unknown'} · ${cropLabel}`;
+        }
+        if (tsEl) {
+            const obsLabel = currentLang === 'hi' ? 'मौसम समय' : 'Observed';
+            tsEl.textContent = `${obsLabel}: ${wx.observed_time || wx.fetched_at || '-'} (${wx.timezone || 'UTC'})`;
+        }
+        if (badgeEl) {
+            const rCode = block.risk_code || assess.risk_code || 'uncertain';
+            badgeEl.className = `status-badge ${rCode}`;
+            badgeEl.textContent = block.risk_level || assess.risk_level || rCode;
+            badgeEl.style.display = 'inline-block';
+        }
+        if (condEl) condEl.textContent = currentLang === 'hi' ? (cur.condition_hi || cur.condition_en || '-') : (cur.condition_en || '-');
+        if (tempEl) tempEl.textContent = typeof cur.temperature_c === 'number' ? `${cur.temperature_c} °C` : '-';
+        if (humEl) humEl.textContent = typeof cur.humidity_pct === 'number' ? `${cur.humidity_pct}%` : '-';
+        if (rainEl) {
+            const rainStr = typeof cur.rainfall_mm === 'number' ? `${cur.rainfall_mm} mm` : '0 mm';
+            const probStr = typeof cur.precipitation_probability_pct === 'number' ? ` (${cur.precipitation_probability_pct}%)` : '';
+            rainEl.textContent = `${rainStr}${probStr}`;
+        }
+        if (windEl) windEl.textContent = typeof cur.wind_speed_kmh === 'number' ? `${cur.wind_speed_kmh} km/h` : '-';
+        if (periodEl) periodEl.textContent = wx.forecast_period || '-';
+
+        if (forecastEl) {
+            forecastEl.innerHTML = '';
+            (wx.forecast || []).slice(0, 5).forEach((day) => {
+                const dCard = document.createElement('div');
+                dCard.className = 'forecast-day-card';
+                const cond = currentLang === 'hi' ? (day.condition_hi || day.condition_en || '-') : (day.condition_en || '-');
+                dCard.innerHTML = `
+                    <strong>${escapeHtml(day.date || '')}</strong>
+                    <span>${escapeHtml(cond)}</span>
+                    <span>${escapeHtml(String(day.temp_min_c ?? '-'))}°C – ${escapeHtml(String(day.temp_max_c ?? '-'))}°C</span>
+                    <span>${escapeHtml(currentLang === 'hi' ? 'वर्षा' : 'Rain')}: ${escapeHtml(String(day.precipitation_mm ?? 0))} mm (${escapeHtml(String(day.precipitation_probability_pct ?? '-'))}%)</span>
+                `;
+                forecastEl.appendChild(dCard);
+            });
+        }
+
+        const sumEl = document.getElementById('weatherRiskSummary');
+        const expEl = document.getElementById('weatherExpertText');
+        const discEl = document.getElementById('weatherDisclaimer');
+        if (sumEl) sumEl.textContent = block.summary || assess.summary || '-';
+        renderAdviceListItems('weatherPotentialRisksList', block.potential_risks || assess.potential_risks);
+        renderAdviceListItems('weatherContributingList', block.contributing_weather || assess.contributing_weather);
+        renderAdviceListItems('weatherPreventiveList', block.preventive_actions || assess.preventive_actions);
+        renderAdviceListItems('weatherMonitoringList', block.monitoring_recommendations || assess.monitoring_recommendations);
+        if (expEl) expEl.textContent = block.when_to_consult_expert || assess.when_to_consult_expert || '-';
+        if (discEl) discEl.textContent = block.disclaimer || assess.disclaimer || '-';
+
+        card.style.display = 'block';
+        if (refreshBtn) refreshBtn.style.display = 'inline-block';
+    }
+
+    async function checkWeatherRisk() {
+        hideWeatherError();
+        const locInput = document.getElementById('weatherLocationInput');
+        const cropSel = document.getElementById('weatherCropSelect');
+        const locationText = locInput ? locInput.value.trim() : '';
+        const crop = (cropSel && cropSel.value) || 'Tomato';
+
+        if (!locationText && !lastWeatherCoords) {
+            showWeatherError(t('weatherMissingLocation'));
+            return null;
+        }
+
+        const loading = document.getElementById('weatherLoading');
+        if (loading) {
+            loading.textContent = currentLang === 'hi'
+                ? 'लाइव मौसम डेटा और संभावित कीट जोखिम का आकलन किया जा रहा है...'
+                : 'Fetching live weather and assessing potential pest risk...';
+            loading.style.display = 'block';
+        }
+
+        if (activeWeatherController) {
+            activeWeatherController.abort();
+        }
+        activeWeatherController = new AbortController();
+
+        try {
+            const cfg = getConfig();
+            const endpoint = cfg.WEATHER_RISK_URL || (cfg.API_BASE_URL ? `${cfg.API_BASE_URL}/api/weather-risk` : 'http://localhost:5000/api/weather-risk');
+            const body = { crop, lang: currentLang };
+            if (lastWeatherCoords) {
+                body.latitude = lastWeatherCoords.latitude;
+                body.longitude = lastWeatherCoords.longitude;
+                if (locationText) body.location = locationText;
+            } else {
+                body.location = locationText;
+            }
+
+            const resp = await fetch(endpoint, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                signal: activeWeatherController.signal,
+                body: JSON.stringify(body)
+            });
+            const payload = await resp.json().catch(() => ({}));
+            if (!resp.ok || !payload.success) {
+                throw new Error(payload.message || t('weatherFailed'));
+            }
+            renderWeatherRiskResult(payload);
+            renderSavedWeatherAlerts();
+            return payload;
+        } catch (err) {
+            if (err && err.name === 'AbortError') return null;
+            showWeatherError((err && err.message) || t('weatherFailed'));
+            return null;
+        } finally {
+            activeWeatherController = null;
+            if (loading) loading.style.display = 'none';
+        }
+    }
+
+    async function renderSavedWeatherAlerts(options = {}) {
+        const useCacheOnly = Boolean(options && options.useCacheOnly);
+        const listEl = document.getElementById('savedWeatherList');
+        const emptyEl = document.getElementById('savedWeatherEmpty');
+        if (!listEl || !emptyEl) return;
+
+        try {
+            let items = cachedWeatherAlerts;
+            if (!useCacheOnly || !Array.isArray(items)) {
+                const cfg = getConfig();
+                const endpoint = cfg.WEATHER_RISK_URL || (cfg.API_BASE_URL ? `${cfg.API_BASE_URL}/api/weather-risk` : 'http://localhost:5000/api/weather-risk');
+                if (typeof fetch !== 'function') {
+                    items = [];
+                } else {
+                    const resp = await fetch(endpoint);
+                    const data = resp.ok ? await resp.json() : {};
+                    items = Array.isArray(data.alerts) ? data.alerts : [];
+                }
+                cachedWeatherAlerts = items;
+            }
+
+            listEl.innerHTML = '';
+            if (!items.length) {
+                emptyEl.style.display = 'block';
+                return;
+            }
+            emptyEl.style.display = 'none';
+
+            items.forEach((rec) => {
+                const card = document.createElement('div');
+                card.className = 'saved-advice-card';
+                const assess = rec.assessment || {};
+                const block = (assess.translations && assess.translations[currentLang]) || assess;
+                const rLabel = block.risk_level || rec.risk_level || 'Uncertain';
+                const rCode = block.risk_code || rec.risk_code || 'uncertain';
+                const dateStr = rec.timestamp ? new Date(rec.timestamp).toLocaleString(currentLang === 'hi' ? 'hi-IN' : 'en-US') : '';
+                card.innerHTML = `
+                    <div>
+                        <span class="status-badge ${escapeHtml(rCode)}">${escapeHtml(rLabel)}</span>
+                        <h4>${escapeHtml(rec.location_name || 'Unknown')} · ${escapeHtml(rec.crop || '')}</h4>
+                        <div class="saved-advice-meta">${escapeHtml(rec.weather_timestamp || '')}<br>${escapeHtml(dateStr)}</div>
+                    </div>
+                    <div class="history-actions">
+                        <button type="button" class="btn-primary saved-weather-view-btn">${escapeHtml(t('viewRecord'))}</button>
+                        <button type="button" class="btn-secondary saved-weather-del-btn">${escapeHtml(t('deleteRecord'))}</button>
+                    </div>
+                `;
+                card.querySelector('.saved-weather-view-btn').addEventListener('click', () => {
+                    renderWeatherRiskResult({
+                        success: true,
+                        alert_id: rec.id,
+                        crop: rec.crop,
+                        weather: rec.weather,
+                        assessment: rec.assessment
+                    });
+                    const wxSec = document.getElementById('weather');
+                    if (wxSec && wxSec.scrollIntoView) wxSec.scrollIntoView({ behavior: 'smooth' });
+                });
+                card.querySelector('.saved-weather-del-btn').addEventListener('click', async () => {
+                    const cfg = getConfig();
+                    const endpoint = cfg.WEATHER_RISK_URL || (cfg.API_BASE_URL ? `${cfg.API_BASE_URL}/api/weather-risk` : 'http://localhost:5000/api/weather-risk');
+                    try {
+                        await fetch(`${endpoint}/${rec.id}`, { method: 'DELETE' });
+                    } catch (_err) {}
+                    renderSavedWeatherAlerts();
+                });
+                listEl.appendChild(card);
+            });
+        } catch (_err) {
+            emptyEl.style.display = 'block';
+        }
+    }
+
     const exported = {
         validateImageFile,
         switchLanguage,
@@ -2020,6 +2330,10 @@
         renderTreatmentAdvice,
         resetAdvisorState,
         renderSavedAdviceList,
+        checkWeatherRisk,
+        requestBrowserGeolocation,
+        renderWeatherRiskResult,
+        renderSavedWeatherAlerts,
         renderSystemStatus,
         checkBackendHealth,
         persistPreferences,
@@ -2029,7 +2343,7 @@
         closeMobileMenu,
         openCamera,
         HistoryStore,
-        getState: () => ({ currentLang, lastPredictionResult, lastAnalyzedImageSrc, lastDiseaseResult, lastDiseaseImageSrc, lastAdvisorResult })
+        getState: () => ({ currentLang, lastPredictionResult, lastAnalyzedImageSrc, lastDiseaseResult, lastDiseaseImageSrc, lastAdvisorResult, lastWeatherResult })
     };
 
     if (typeof window !== 'undefined') {
