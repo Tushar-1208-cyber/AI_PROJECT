@@ -10,9 +10,13 @@
     let lastAnalyzedImageSrc = '';
     let lastDiseaseResult = null;
     let lastDiseaseImageSrc = '';
+    let lastAdvisorResult = null;
+    let lastAdvisorContext = null;
+    let cachedSavedAdvice = null;
     let lastHealthStatus = null;
     let activeAnalysisController = null;
     let activeDiseaseController = null;
+    let activeAdvisorController = null;
     let listenersBound = false;
     let cachedHistoryItems = null;
     let preferenceSaveSeq = 0;
@@ -78,7 +82,10 @@
             diseaseFailed: 'Disease analysis failed. Please check that the backend server is running and try again.',
             diseaseAlt: 'Crop leaf',
             typeInsect: 'Insect',
-            typeDisease: 'Crop Disease'
+            typeDisease: 'Crop Disease',
+            adviceFailed: 'Could not generate treatment advice. Please check that the backend server is running and try again.',
+            adviceUnavailable: 'Gemini AI service is not configured or temporarily unavailable for generating treatment advice.',
+            adviceNoContext: 'Please run an insect identification or crop disease check first.'
         },
         hi: {
             title: 'AgriPest - किसानों के लिए AI-संचालित कीट पहचान',
@@ -117,7 +124,10 @@
             diseaseFailed: 'फसल रोग विश्लेषण विफल रहा। कृपया जांचें कि बैकएंड सर्वर चल रहा है और पुनः प्रयास करें।',
             diseaseAlt: 'फसल की पत्ती',
             typeInsect: 'कीट',
-            typeDisease: 'फसल रोग'
+            typeDisease: 'फसल रोग',
+            adviceFailed: 'उपचार सलाह तैयार करने में विफल। कृपया जांचें कि बैकएंड सर्वर चल रहा है और पुनः प्रयास करें।',
+            adviceUnavailable: 'उपचार सलाह तैयार करने के लिए Gemini AI सेवा अभी उपलब्ध नहीं है।',
+            adviceNoContext: 'कृपया पहले कीट पहचान या फसल रोग जांच चलाएं।'
         }
     };
 
@@ -470,11 +480,17 @@
         if (lastDiseaseResult) {
             renderDiseaseResult(lastDiseaseResult, lastDiseaseImageSrc);
         }
+        if (lastAdvisorResult) {
+            renderTreatmentAdvice(lastAdvisorResult, lastAdvisorContext);
+        }
         if (lastHealthStatus !== null) {
             renderSystemStatus(lastHealthStatus);
         }
         if (refreshHistory) {
             renderHistoryList({ useCacheOnly: Array.isArray(cachedHistoryItems) });
+            if (Array.isArray(cachedSavedAdvice)) {
+                renderSavedAdviceList({ useCacheOnly: true });
+            }
         }
     }
 
@@ -1475,6 +1491,51 @@
         const diseaseRemoveBtn = document.getElementById('diseaseRemoveBtn');
         if (diseaseRemoveBtn) diseaseRemoveBtn.addEventListener('click', resetDiseaseSelectionState);
 
+        const getInsectAdviceBtn = document.getElementById('getInsectAdviceBtn');
+        if (getInsectAdviceBtn) {
+            getInsectAdviceBtn.addEventListener('click', () => {
+                const ctx = buildAdvisorContextFromInsect();
+                if (!ctx) {
+                    showInlineError(t('adviceNoContext'));
+                    return;
+                }
+                requestTreatmentAdvice(ctx);
+            });
+        }
+
+        const getDiseaseAdviceBtn = document.getElementById('getDiseaseAdviceBtn');
+        if (getDiseaseAdviceBtn) {
+            getDiseaseAdviceBtn.addEventListener('click', () => {
+                const ctx = buildAdvisorContextFromDisease();
+                if (!ctx) {
+                    showDiseaseError(t('adviceNoContext'));
+                    return;
+                }
+                requestTreatmentAdvice(ctx);
+            });
+        }
+
+        const regenerateAdviceBtn = document.getElementById('regenerateAdviceBtn');
+        if (regenerateAdviceBtn) {
+            regenerateAdviceBtn.addEventListener('click', () => {
+                if (lastAdvisorContext) {
+                    requestTreatmentAdvice(lastAdvisorContext);
+                }
+            });
+        }
+
+        const advisorRetryBtn = document.getElementById('advisorRetryBtn');
+        if (advisorRetryBtn) {
+            advisorRetryBtn.addEventListener('click', () => {
+                if (lastAdvisorContext) {
+                    requestTreatmentAdvice(lastAdvisorContext);
+                }
+            });
+        }
+
+        const advisorClearBtn = document.getElementById('advisorClearBtn');
+        if (advisorClearBtn) advisorClearBtn.addEventListener('click', resetAdvisorState);
+
         const clearHistoryBtn = document.getElementById('clearHistoryBtn');
         if (clearHistoryBtn) {
             clearHistoryBtn.addEventListener('click', async () => {
@@ -1673,8 +1734,273 @@
             setupEventListeners();
             await loadAndApplyPreferences();
             await renderHistoryList();
+            renderSavedAdviceList();
             checkBackendHealth();
         });
+    }
+
+    function showAdvisorError(message) {
+        const banner = document.getElementById('advisorErrorBanner');
+        const text = document.getElementById('advisorErrorText');
+        if (banner && text) {
+            text.textContent = message;
+            banner.style.display = 'flex';
+        }
+    }
+
+    function hideAdvisorError() {
+        const banner = document.getElementById('advisorErrorBanner');
+        if (banner) banner.style.display = 'none';
+    }
+
+    function resetAdvisorState() {
+        hideAdvisorError();
+        lastAdvisorResult = null;
+        lastAdvisorContext = null;
+        const card = document.getElementById('advisorResultsCard');
+        const empty = document.getElementById('advisorEmptyState');
+        const regen = document.getElementById('regenerateAdviceBtn');
+        const clearBtn = document.getElementById('advisorClearBtn');
+        const loading = document.getElementById('advisorLoading');
+        if (card) card.style.display = 'none';
+        if (empty) empty.style.display = 'block';
+        if (regen) regen.style.display = 'none';
+        if (clearBtn) clearBtn.style.display = 'none';
+        if (loading) loading.style.display = 'none';
+    }
+
+    function buildAdvisorContextFromInsect() {
+        if (!lastPredictionResult) return null;
+        const localized = localizeResult(lastPredictionResult, currentLang);
+        const crop = (document.getElementById('cropSelect') && document.getElementById('cropSelect').value) || '';
+        const plantPart = (document.getElementById('plantPartSelect') && document.getElementById('plantPartSelect').value) || '';
+        return {
+            source_type: 'insect',
+            identification_id: lastPredictionResult.record_id || null,
+            target_name: localized.name || lastPredictionResult.name || 'Unknown',
+            crop,
+            plant_part: plantPart,
+            severity: localized.harmful || lastPredictionResult.harmful || '',
+            symptoms: localized.description || lastPredictionResult.description || '',
+            analysis_details: localized.recommendation || lastPredictionResult.recommendation || '',
+            confidence: typeof lastPredictionResult.confidence === 'number' ? lastPredictionResult.confidence : null,
+            is_uncertain: Boolean(lastPredictionResult.is_uncertain || lastPredictionResult.is_insect === false),
+            is_healthy: false,
+            is_insect: lastPredictionResult.is_insect !== false,
+            is_plant: null
+        };
+    }
+
+    function buildAdvisorContextFromDisease() {
+        if (!lastDiseaseResult) return null;
+        const localized = localizeResult(lastDiseaseResult, currentLang);
+        const cropSel = (document.getElementById('diseaseCropSelect') && document.getElementById('diseaseCropSelect').value) || '';
+        const plantPart = (document.getElementById('diseasePartSelect') && document.getElementById('diseasePartSelect').value) || '';
+        return {
+            source_type: 'crop_disease',
+            identification_id: lastDiseaseResult.record_id || null,
+            target_name: localized.disease_name || localized.name || lastDiseaseResult.disease_name || 'Unknown',
+            crop: localized.crop_name || cropSel || '',
+            plant_part: plantPart,
+            severity: localized.severity || lastDiseaseResult.severity || '',
+            symptoms: localized.symptoms || lastDiseaseResult.symptoms || '',
+            analysis_details: localized.causes || lastDiseaseResult.causes || '',
+            confidence: null,
+            is_uncertain: Boolean(lastDiseaseResult.is_uncertain || lastDiseaseResult.is_plant === false),
+            is_healthy: Boolean(lastDiseaseResult.is_healthy),
+            is_insect: false,
+            is_plant: lastDiseaseResult.is_plant !== false
+        };
+    }
+
+    function renderAdviceListItems(listId, items) {
+        const ul = document.getElementById(listId);
+        if (!ul) return;
+        ul.innerHTML = '';
+        const arr = Array.isArray(items) ? items : (items ? [String(items)] : []);
+        arr.forEach((entry) => {
+            const li = document.createElement('li');
+            li.textContent = String(entry);
+            ul.appendChild(li);
+        });
+    }
+
+    function renderTreatmentAdvice(data, context = null) {
+        lastAdvisorResult = data;
+        if (context) lastAdvisorContext = context;
+        const card = document.getElementById('advisorResultsCard');
+        const empty = document.getElementById('advisorEmptyState');
+        const regen = document.getElementById('regenerateAdviceBtn');
+        const clearBtn = document.getElementById('advisorClearBtn');
+        if (!card) return;
+
+        const block = (data.translations && data.translations[currentLang]) || data;
+        const ctx = context || lastAdvisorContext || {};
+        const targetLabel = document.getElementById('advisorTargetLabel');
+        const cropLabel = document.getElementById('advisorCropLabel');
+        const badge = document.getElementById('advisorStatusBadge');
+        const summaryEl = document.getElementById('advisorSummary');
+        const expertEl = document.getElementById('advisorExpertText');
+        const discEl = document.getElementById('advisorDisclaimer');
+
+        if (targetLabel) {
+            targetLabel.textContent = ctx.target_name || data.target_name || '-';
+        }
+        if (cropLabel) {
+            const cropText = ctx.crop || data.crop || (currentLang === 'hi' ? 'सामान्य फसल' : 'General Crop');
+            const sevText = ctx.severity || data.severity || '';
+            cropLabel.textContent = sevText ? `${cropText} · ${sevText}` : cropText;
+        }
+        if (badge) {
+            if (data.is_healthy) {
+                badge.className = 'status-badge healthy';
+                badge.textContent = currentLang === 'hi' ? 'स्वस्थ फसल' : 'Healthy Crop';
+            } else if (data.is_uncertain) {
+                badge.className = 'status-badge uncertain';
+                badge.textContent = currentLang === 'hi' ? 'पुष्टि आवश्यक' : 'Confirm First';
+            } else {
+                badge.className = 'status-badge beneficial';
+                badge.textContent = currentLang === 'hi' ? 'IPM सलाह तैयार' : 'IPM Guidance';
+            }
+            badge.style.display = 'inline-block';
+        }
+        if (summaryEl) summaryEl.textContent = block.summary || data.summary || '-';
+        renderAdviceListItems('advisorImmediateList', block.immediate_actions || data.immediate_actions);
+        renderAdviceListItems('advisorTreatmentList', block.treatment_recommendations || data.treatment_recommendations);
+        renderAdviceListItems('advisorNaturalList', block.natural_methods || data.natural_methods);
+        renderAdviceListItems('advisorPreventionList', block.prevention_methods || data.prevention_methods);
+        renderAdviceListItems('advisorMonitoringList', block.monitoring_instructions || data.monitoring_instructions);
+        renderAdviceListItems('advisorSafetyList', block.safety_precautions || data.safety_precautions);
+        if (expertEl) expertEl.textContent = block.when_to_consult_expert || data.when_to_consult_expert || '-';
+        if (discEl) discEl.textContent = block.disclaimer || data.disclaimer || '-';
+
+        if (empty) empty.style.display = 'none';
+        card.style.display = 'block';
+        if (regen) regen.style.display = 'inline-block';
+        if (clearBtn) clearBtn.style.display = 'inline-block';
+    }
+
+    async function requestTreatmentAdvice(context) {
+        if (!context) {
+            showAdvisorError(t('adviceNoContext'));
+            return null;
+        }
+        lastAdvisorContext = context;
+        hideAdvisorError();
+        const loading = document.getElementById('advisorLoading');
+        const advisorSec = document.getElementById('advisor');
+        if (loading) loading.style.display = 'block';
+        if (advisorSec && advisorSec.scrollIntoView) {
+            advisorSec.scrollIntoView({ behavior: 'smooth' });
+        }
+
+        if (activeAdvisorController) {
+            activeAdvisorController.abort();
+        }
+        activeAdvisorController = new AbortController();
+
+        try {
+            const cfg = getConfig();
+            const endpoint = cfg.TREATMENT_ADVICE_URL || (cfg.API_BASE_URL ? `${cfg.API_BASE_URL}/api/treatment-advice` : 'http://localhost:5000/api/treatment-advice');
+            const resp = await fetch(endpoint, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                signal: activeAdvisorController.signal,
+                body: JSON.stringify({ ...context, lang: currentLang })
+            });
+            const payload = await resp.json().catch(() => ({}));
+            if (!resp.ok || !payload.success) {
+                if (resp.status === 503 && payload.error === 'GEMINI_NOT_CONFIGURED') {
+                    throw new Error(t('adviceUnavailable'));
+                }
+                if (resp.status === 503 && payload.error === 'GEMINI_TEMPORARY_UNAVAILABLE') {
+                    throw new Error(t('geminiBusy'));
+                }
+                throw new Error(payload.message || t('adviceFailed'));
+            }
+            renderTreatmentAdvice(payload, context);
+            renderSavedAdviceList();
+            return payload;
+        } catch (err) {
+            if (err && err.name === 'AbortError') return null;
+            showAdvisorError((err && err.message) || t('adviceFailed'));
+            return null;
+        } finally {
+            activeAdvisorController = null;
+            if (loading) loading.style.display = 'none';
+        }
+    }
+
+    async function renderSavedAdviceList(options = {}) {
+        const useCacheOnly = Boolean(options && options.useCacheOnly);
+        const listEl = document.getElementById('savedAdviceList');
+        const emptyEl = document.getElementById('savedAdviceEmpty');
+        if (!listEl || !emptyEl) return;
+
+        try {
+            let items = cachedSavedAdvice;
+            if (!useCacheOnly || !Array.isArray(items)) {
+                const cfg = getConfig();
+                const endpoint = cfg.TREATMENT_ADVICE_URL || (cfg.API_BASE_URL ? `${cfg.API_BASE_URL}/api/treatment-advice` : 'http://localhost:5000/api/treatment-advice');
+                if (typeof fetch !== 'function') {
+                    items = [];
+                } else {
+                    const resp = await fetch(endpoint);
+                    const data = resp.ok ? await resp.json() : {};
+                    items = Array.isArray(data.advice_list) ? data.advice_list : [];
+                }
+                cachedSavedAdvice = items;
+            }
+
+            listEl.innerHTML = '';
+            if (!items.length) {
+                emptyEl.style.display = 'block';
+                return;
+            }
+            emptyEl.style.display = 'none';
+
+            items.forEach((rec) => {
+                const card = document.createElement('div');
+                card.className = 'saved-advice-card';
+                const isDisease = rec.source_type === 'crop_disease';
+                const dateStr = rec.timestamp ? new Date(rec.timestamp).toLocaleString(currentLang === 'hi' ? 'hi-IN' : 'en-US') : '';
+                const cropMeta = rec.crop ? `${rec.crop} · ` : '';
+                const pill = `<span class="history-type-pill ${isDisease ? 'disease' : 'insect'}">${escapeHtml(t(isDisease ? 'typeDisease' : 'typeInsect'))}</span>`;
+                card.innerHTML = `
+                    <div>
+                        ${pill}
+                        <h4>${escapeHtml(rec.target_name || 'Unknown')}</h4>
+                        <div class="saved-advice-meta">${escapeHtml(cropMeta)}${escapeHtml(dateStr)}</div>
+                    </div>
+                    <div class="history-actions">
+                        <button type="button" class="btn-primary saved-advice-view-btn">${escapeHtml(t('viewRecord'))}</button>
+                        <button type="button" class="btn-secondary saved-advice-del-btn">${escapeHtml(t('deleteRecord'))}</button>
+                    </div>
+                `;
+                card.querySelector('.saved-advice-view-btn').addEventListener('click', () => {
+                    renderTreatmentAdvice(rec.advice || {}, {
+                        source_type: rec.source_type,
+                        target_name: rec.target_name,
+                        crop: rec.crop,
+                        severity: rec.severity,
+                        identification_id: rec.identification_id
+                    });
+                    const advisorSec = document.getElementById('advisor');
+                    if (advisorSec && advisorSec.scrollIntoView) advisorSec.scrollIntoView({ behavior: 'smooth' });
+                });
+                card.querySelector('.saved-advice-del-btn').addEventListener('click', async () => {
+                    const cfg = getConfig();
+                    const endpoint = cfg.TREATMENT_ADVICE_URL || (cfg.API_BASE_URL ? `${cfg.API_BASE_URL}/api/treatment-advice` : 'http://localhost:5000/api/treatment-advice');
+                    try {
+                        await fetch(`${endpoint}/${rec.id}`, { method: 'DELETE' });
+                    } catch (_err) {}
+                    renderSavedAdviceList();
+                });
+                listEl.appendChild(card);
+            });
+        } catch (_err) {
+            emptyEl.style.display = 'block';
+        }
     }
 
     const exported = {
@@ -1688,6 +2014,12 @@
         resetDiseaseSelectionState,
         analyzeCropDisease,
         renderDiseaseResult,
+        buildAdvisorContextFromInsect,
+        buildAdvisorContextFromDisease,
+        requestTreatmentAdvice,
+        renderTreatmentAdvice,
+        resetAdvisorState,
+        renderSavedAdviceList,
         renderSystemStatus,
         checkBackendHealth,
         persistPreferences,
@@ -1697,7 +2029,7 @@
         closeMobileMenu,
         openCamera,
         HistoryStore,
-        getState: () => ({ currentLang, lastPredictionResult, lastAnalyzedImageSrc, lastDiseaseResult, lastDiseaseImageSrc })
+        getState: () => ({ currentLang, lastPredictionResult, lastAnalyzedImageSrc, lastDiseaseResult, lastDiseaseImageSrc, lastAdvisorResult })
     };
 
     if (typeof window !== 'undefined') {
