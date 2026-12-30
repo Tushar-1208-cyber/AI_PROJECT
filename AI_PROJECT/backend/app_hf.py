@@ -26,6 +26,7 @@ API_EXACT_PATHS = {
     "/health",
     "/ready",
     "/analyze",
+    "/analyze-disease",
     "/predict",
     "/predict-detailed",
     "/predict-gemini",
