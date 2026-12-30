@@ -15,6 +15,7 @@ from werkzeug.exceptions import RequestEntityTooLarge
 
 from gemini_service import (
     GeminiServiceError,
+    ask_agricultural_assistant_with_gemini,
     assess_weather_pest_risk_with_gemini,
     generate_treatment_advice_with_gemini,
     identify_crop_disease_with_gemini,
@@ -1013,6 +1014,80 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
             removed = store.delete_weather_alert(alert_id)
             if not removed:
                 return jsonify({"error": "Not found", "message": "Weather alert record not found."}), 404
+            return jsonify({"success": True}), 200
+        except StorageError as exc:
+            return jsonify({"error": "Storage error", "message": str(exc)}), 500
+
+    @app.route("/api/assistant", methods=["GET", "POST", "DELETE"])
+    def api_assistant():
+        try:
+            if request.method == "GET":
+                return jsonify({"success": True, "messages": store.list_assistant_messages()}), 200
+            if request.method == "DELETE":
+                deleted = store.clear_assistant_messages()
+                return jsonify({"success": True, "deleted_count": deleted}), 200
+
+            body = request.get_json(silent=True)
+            if not isinstance(body, dict):
+                return jsonify({"error": "Invalid request", "message": "JSON object required."}), 400
+
+            question = str(body.get("question") or "").strip()
+            if not question:
+                return jsonify({"error": "EMPTY_QUESTION", "message": "Please enter or speak a question first."}), 400
+            if len(question) > 1500:
+                return jsonify({"error": "QUESTION_TOO_LONG", "message": "Question must be 1500 characters or fewer."}), 400
+
+            lang = "hi" if str(body.get("lang") or "en").strip().lower() == "hi" else "en"
+            ctx = body.get("context") if isinstance(body.get("context"), dict) else None
+            history = body.get("history") if isinstance(body.get("history"), list) else None
+
+            reply = ask_agricultural_assistant_with_gemini(
+                question=question,
+                lang=lang,
+                context=ctx,
+                history=history,
+            )
+
+            ctx_summary = ""
+            if isinstance(ctx, dict):
+                parts = [str(ctx.get(k) or "").strip() for k in ("crop", "last_insect", "last_disease") if ctx.get(k)]
+                ctx_summary = " · ".join(parts)
+
+            saved_msg = None
+            try:
+                saved_msg = store.save_assistant_message(
+                    question=question,
+                    payload=reply,
+                    lang=lang,
+                    context_summary=ctx_summary,
+                )
+            except StorageError as exc:
+                logger.warning("Could not persist assistant message: %s", exc)
+
+            return jsonify(
+                {
+                    "success": True,
+                    "message_id": saved_msg["id"] if saved_msg else None,
+                    "question": question,
+                    "context_summary": ctx_summary,
+                    "timestamp": saved_msg["timestamp"] if saved_msg else int(time.time() * 1000),
+                    **reply,
+                }
+            ), 200
+        except GeminiServiceError as exc:
+            return jsonify({"error": exc.code, "message": str(exc)}), exc.status_code
+        except StorageError as exc:
+            return jsonify({"error": "Storage error", "message": str(exc)}), 500
+        except Exception:
+            logger.exception("Unhandled error in /api/assistant")
+            return jsonify({"error": "Assistant failed", "message": "Internal server error."}), 500
+
+    @app.route("/api/assistant/<int:msg_id>", methods=["DELETE"])
+    def api_assistant_item(msg_id: int):
+        try:
+            removed = store.delete_assistant_message(msg_id)
+            if not removed:
+                return jsonify({"error": "Not found", "message": "Assistant message not found."}), 404
             return jsonify({"success": True}), 200
         except StorageError as exc:
             return jsonify({"error": "Storage error", "message": str(exc)}), 500
