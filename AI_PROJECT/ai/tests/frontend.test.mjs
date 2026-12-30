@@ -60,7 +60,9 @@ function createMockDOM() {
                     sel === '.saved-advice-view-btn' ||
                     sel === '.saved-advice-del-btn' ||
                     sel === '.saved-weather-view-btn' ||
-                    sel === '.saved-weather-del-btn'
+                    sel === '.saved-weather-del-btn' ||
+                    sel === '.assistant-item-speak-btn' ||
+                    sel === '.assistant-item-del-btn'
                 ) {
                     return { addEventListener() {} };
                 }
@@ -107,7 +109,12 @@ function createMockDOM() {
         'weatherPeriodText', 'weatherForecastList', 'weatherRiskSummary',
         'weatherPotentialRisksList', 'weatherContributingList',
         'weatherPreventiveList', 'weatherMonitoringList',
-        'weatherExpertText', 'weatherDisclaimer', 'savedWeatherList', 'savedWeatherEmpty'
+        'weatherExpertText', 'weatherDisclaimer', 'savedWeatherList', 'savedWeatherEmpty',
+        'assistantStatusBadge', 'clearAssistantBtn', 'assistantMicBtn',
+        'assistantInput', 'assistantSendBtn', 'assistantPlayBtn',
+        'assistantPauseBtn', 'assistantStopBtn', 'assistantTtsStatus',
+        'assistantErrorBanner', 'assistantErrorText', 'assistantRetryBtn',
+        'assistantChatEmpty', 'assistantChatList'
     ];
     ids.forEach((id) => makeEl(id));
 
@@ -949,4 +956,120 @@ test('Weather-Based Pest Risk Alerts: manual location, denied geolocation, EN/HI
 
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(elements.get('savedWeatherList').children.length, 1);
+});
+
+test('Voice-Based AI Assistant: EN/HI speech input, mic errors, TTS playback, EN/HI chat, and clear', async () => {
+    let postedAssistantBody = null;
+    let deletedAll = false;
+    const assistantPayload = {
+        success: true,
+        message_id: 301,
+        question: 'How to prevent aphids?',
+        answer: 'Inspect leaf undersides and protect ladybugs.',
+        is_uncertain: false,
+        follow_up_tips: ['Scout twice weekly.'],
+        translations: {
+            en: {
+                answer: 'Inspect leaf undersides and protect ladybugs.',
+                follow_up_tips: ['Scout twice weekly.']
+            },
+            hi: {
+                answer: 'पत्तियों के निचले हिस्से की जांच करें और लेडीबग को सुरक्षित रखें।',
+                follow_up_tips: ['सप्ताह में दो बार जांच करें।']
+            }
+        }
+    };
+
+    const { app, elements } = loadAppWithMocks(async (url, opts = {}) => {
+        if (url.endsWith('/api/assistant') && opts.method === 'POST') {
+            postedAssistantBody = JSON.parse(opts.body);
+            return { ok: true, status: 200, json: async () => assistantPayload };
+        }
+        if (url.endsWith('/api/assistant') && opts.method === 'DELETE') {
+            deletedAll = true;
+            return { ok: true, json: async () => ({ success: true, deleted_count: 1 }) };
+        }
+        if (url.endsWith('/api/assistant')) {
+            return { ok: true, json: async () => ({ success: true, messages: [] }) };
+        }
+        return { ok: true, json: async () => ({ success: true }) };
+    });
+
+    // 1. Unsupported browser for SpeechRecognition
+    delete globalThis.SpeechRecognition;
+    delete globalThis.webkitSpeechRecognition;
+    delete globalThis.window.SpeechRecognition;
+    delete globalThis.window.webkitSpeechRecognition;
+    assert.equal(app.startVoiceInput(), false);
+    assert.equal(elements.get('assistantErrorBanner').style.display, 'flex');
+
+    // 2. Mock SpeechRecognition: permission denied + EN + HI voice recognition
+    let lastRecInstance = null;
+    globalThis.window.SpeechRecognition = class {
+        constructor() { lastRecInstance = this; }
+        start() {}
+        stop() {}
+    };
+
+    assert.equal(app.startVoiceInput(), true);
+    assert.equal(lastRecInstance.lang, 'en-US');
+    lastRecInstance.onerror({ error: 'not-allowed' });
+    assert.ok(elements.get('assistantErrorText').textContent.includes('Microphone permission'));
+
+    app.startVoiceInput();
+    lastRecInstance.onresult({ results: [[{ transcript: 'How to prevent aphids?' }]] });
+    assert.equal(elements.get('assistantInput').value, 'How to prevent aphids?');
+
+    app.switchLanguage('hi', false, false);
+    app.startVoiceInput();
+    assert.equal(lastRecInstance.lang, 'hi-IN');
+    lastRecInstance.onresult({ results: [[{ transcript: 'माहू से बचाव कैसे करें?' }]] });
+    assert.equal(elements.get('assistantInput').value, 'माहू से बचाव कैसे करें?');
+
+    // 3. Empty input validation
+    app.switchLanguage('en', false, false);
+    elements.get('assistantInput').value = '   ';
+    await app.sendAssistantQuestion();
+    assert.equal(elements.get('assistantErrorBanner').style.display, 'flex');
+
+    // 4. Text question -> API POST -> chat list render
+    elements.get('assistantInput').value = 'How to prevent aphids?';
+    await app.sendAssistantQuestion();
+    assert.equal(postedAssistantBody.question, 'How to prevent aphids?');
+    assert.equal(elements.get('assistantChatList').children.length, 1);
+    assert.equal(elements.get('assistantPlayBtn').disabled, false);
+
+    // 5. SpeechSynthesis unavailable handled gracefully
+    delete globalThis.speechSynthesis;
+    delete globalThis.window.speechSynthesis;
+    assert.equal(app.speakAssistantText(), false);
+    assert.ok(elements.get('assistantTtsStatus').textContent.includes('Voice playback is unavailable'));
+
+    // 6. SpeechSynthesis Play / Pause / Stop
+    let spokenText = '';
+    let pausedCalled = false;
+    let canceledCalled = false;
+    globalThis.window.SpeechSynthesisUtterance = class {
+        constructor(txt) { this.text = txt; }
+    };
+    globalThis.window.speechSynthesis = {
+        paused: false,
+        getVoices: () => [{ lang: 'en-US' }, { lang: 'hi-IN' }],
+        speak: (u) => { spokenText = u.text; },
+        pause: () => { pausedCalled = true; },
+        cancel: () => { canceledCalled = true; }
+    };
+    assert.equal(app.speakAssistantText(), true);
+    assert.ok(spokenText.includes('ladybugs'));
+    app.pauseAssistantSpeech();
+    assert.equal(pausedCalled, true);
+    app.stopAssistantSpeech();
+    assert.equal(canceledCalled, true);
+
+    // 7. Switching to Hindi updates chat card answer immediately, and Clear deletes all
+    app.switchLanguage('hi', false, true);
+    assert.ok(elements.get('assistantChatList').children.some((c) => c.innerHTML.includes('लेडीबग')));
+    await app.clearAssistantHistory();
+    assert.equal(deletedAll, true);
+    assert.equal(elements.get('assistantChatEmpty').style.display, 'block');
 });
